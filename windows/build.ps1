@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+python bench.py --baseline
+if ($LASTEXITCODE) { throw "Window benchmark" }
 python -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name Quota --distpath ../dist main.py
