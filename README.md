@@ -9,6 +9,16 @@ A tiny floating nook for your Codex quota. macOS + Windows.
 240 × 40 的桌面额度岛，完整底槽代表 100%，翡翠绿显示剩余，深灰显示已用。
 点击展开、拖动移动，微粒和柔光让状态保持轻盈。
 
+## 49 秒看懂 Quota
+
+[![点击下载 Quota 桌面操作视频](assets/desktop-video.jpg)](https://github.com/MSWCR777/Quota/releases/download/desktop-demo/Quota-Codex.mp4)
+
+[中文配音版 · 1080p](https://github.com/MSWCR777/Quota/releases/download/desktop-demo/Quota-Codex.mp4) · [无配音字幕版](https://github.com/MSWCR777/Quota/releases/download/desktop-demo/Quota-Codex-Silent.mp4) · [中文字幕 SRT](https://github.com/MSWCR777/Quota/releases/download/desktop-demo/Quota-Codex.zh.srt)
+
+展开额度岛，查看 5 小时和 7 天的剩余额度、恢复倒计时和重置卡有效期。拖动面板或胶囊即可调整位置。
+
+视频在 Windows 云端桌面录制，使用样例额度和测试窗口演示最小化隐藏与原位恢复。未连接真实 Codex 账号，也未消耗重置卡。
+
 ## 两个平台
 
 | | macOS | Windows |
