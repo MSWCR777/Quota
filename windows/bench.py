@@ -1,5 +1,4 @@
 """Exercise a real desktop window without connecting to Codex."""
-import sys
 import statistics
 import time
 from PySide6.QtCore import QPoint, Qt, QTimer
@@ -17,12 +16,22 @@ def drag(start,end):
     app.processEvents()
 drag(QPoint(90,30),QPoint(90,1))
 print('TOP',widget.y(),area.top(),flush=True)
-if '--baseline' not in sys.argv:
-    assert area.contains(widget.geometry()), widget.geometry()
+assert abs(widget.y()-area.top()) <= 1, widget.geometry()
 for expanded in (False,True):
     if expanded:
         QTest.mouseClick(widget, Qt.LeftButton, pos=QPoint(55,19))
     assert widget.expanded==expanded
+    print('Scale', widget.devicePixelRatioF(), flush=True)
+    for corner in (area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight()):
+        start = QPoint(80,20)
+        drag(start, widget.mapFromGlobal(corner))
+        assert widget.expanded == expanded
+        assert area.adjusted(-1,-1,1,1).contains(widget.geometry()), widget.geometry()
+        assert widget.geometry().adjusted(-1,-1,1,1).contains(corner), widget.geometry()
+    if not expanded:
+        QTest.mouseClick(widget, Qt.LeftButton, pos=QPoint(55,19))
+        assert area.adjusted(-1,-1,1,1).contains(widget.geometry()), widget.geometry()
+        QTest.mouseClick(widget, Qt.LeftButton, pos=QPoint(315,25))
     widget.move(area.center()-widget.rect().center())
     app.processEvents()
     samples=[]

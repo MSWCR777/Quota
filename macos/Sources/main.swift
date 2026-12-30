@@ -444,7 +444,10 @@ final class CodexQuotaService {
         if let testExecutable { return testExecutable }
         let manager = FileManager.default
         let candidates = [ProcessInfo.processInfo.environment["QUOTANOOK_CODEX"] ?? "",
+            // ChatGPT 1.2026.260+ bundles Codex inside CodexCLI.app.
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
             "/Applications/ChatGPT.app/Contents/Resources/codex",
+            "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
             "/Applications/Codex.app/Contents/Resources/codex",
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex"
@@ -694,12 +697,6 @@ struct ExpandedIslandView: View {
                             .font(.system(size: 9, weight: .medium, design: .rounded))
                             .foregroundStyle(.white.opacity(0.43))
                     }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                            .onChanged { dragChanged($0.translation) }
-                            .onEnded { _ in dragEnded() }
-                    )
                     Spacer()
                     Button(action: { store.refresh() }) {
                         Image(systemName: "arrow.clockwise")
@@ -804,6 +801,14 @@ struct ExpandedIslandView: View {
                     }
             }
         }
+        // Give controls first priority. The rest of the expanded panel, including
+        // labels, progress bars and padding, shares the compact panel drag logic.
+        .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .gesture(
+            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                .onChanged { dragChanged($0.translation) }
+                .onEnded { _ in dragEnded() }
+        )
         .onAppear {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                 appeared = true
@@ -1237,6 +1242,7 @@ final class IslandWindowController: NSObject {
     }
 
     func setVisible(_ visible: Bool) {
+        guard panel.isVisible != visible else { return }
         if visible { panel.orderFrontRegardless() }
         else { panel.orderOut(nil) }
     }
@@ -1293,7 +1299,8 @@ final class IslandWindowController: NSObject {
             ),
             size: panel.frame.size
         )
-        panel.setFrame(constrainedFrame(proposed), display: true)
+        let origin = constrainedFrame(proposed).origin
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
     }
 
     private func dragEnded() {
@@ -1304,7 +1311,7 @@ final class IslandWindowController: NSObject {
     }
 
     private func constrainedFrame(_ proposed: NSRect) -> NSRect {
-        let mouse = NSEvent.mouseLocation
+        let mouse = dragStartOrigin == nil ? NSPoint(x: panel.frame.midX, y: panel.frame.midY) : NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
             ?? NSScreen.screens.max(by: {
                 $0.frame.intersection(proposed).width * $0.frame.intersection(proposed).height
@@ -1408,7 +1415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Window minimization has no NSWorkspace notification. A short, cheap
         // window-list poll keeps the island visually attached to Codex without
         // requiring Accessibility permission.
-        let timer = Timer(timeInterval: 0.2, target: self, selector: #selector(synchronize), userInfo: nil, repeats: true)
+        let timer = Timer(timeInterval: 0.5, target: self, selector: #selector(synchronize), userInfo: nil, repeats: true)
         RunLoop.main.add(timer, forMode: .common)
         syncTimer = timer
     }

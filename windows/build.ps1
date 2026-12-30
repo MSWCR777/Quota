@@ -1,9 +1,15 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-python bench.py --baseline
-if ($LASTEXITCODE) { throw "Window benchmark" }
 python -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+if ($env:GITHUB_ACTIONS) {
+    python bench.py
+    if ($LASTEXITCODE) { throw "Window benchmark" }
+    $env:QT_SCALE_FACTOR = '1.5'
+    python bench.py
+    if ($LASTEXITCODE) { throw "Scaled window benchmark" }
+    Remove-Item Env:QT_SCALE_FACTOR
+}
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name Quota --distpath ../dist main.py
 if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
 Copy-Item ../LICENSE ../dist/Quota/LICENSE.txt

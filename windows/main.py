@@ -6,10 +6,11 @@ from pathlib import Path
 import queue
 import sys
 import threading
+from functools import lru_cache
 import time
 import ctypes
 import psutil
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QStandardPaths
+from PySide6.QtCore import Qt, QTimer, QRectF, QPoint, QPointF, QStandardPaths
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
@@ -30,6 +31,7 @@ def windows_session_id():
 INSTANCE_NAME = 'io.github.mswcr777.quota.' + windows_session_id()
 
 
+@lru_cache(maxsize=1)
 def ui_family():
     """Keep Latin and CJK metrics consistent instead of falling back to SimSun."""
     available = set(QFontDatabase.families())
@@ -39,6 +41,7 @@ def ui_family():
     return QApplication.font().family()
 
 
+@lru_cache(maxsize=64)
 def ui_font(size, weight=QFont.Weight.Normal):
     font = QFont(ui_family(), size, weight)
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -127,10 +130,11 @@ class Worker(threading.Thread):
 
 def host_running():
     desktop_pids = set()
-    for process in psutil.process_iter(['name', 'exe', 'cmdline']):
+    for process in psutil.process_iter(['name', 'exe']):
         try:
             # Desktop UI processes only; never count the child CLI app-server.
-            if is_host_process(process.info['name'], process.info['exe'], process.info['cmdline']):
+            identity = process.info['name'], process.info['exe']
+            if is_host_process(*identity) and is_host_process(*identity, process.cmdline()):
                 desktop_pids.add(process.pid)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
@@ -262,7 +266,14 @@ class Island(QWidget):
         self.last_read = 0
         self.setFixedSize(240, 40)
         area = QApplication.primaryScreen().availableGeometry()
-        self.move(area.center().x()-120, area.top()+12)
+        self.place(QPoint(area.center().x()-120, area.top()+12))
+        for screen in QApplication.screens():
+            self.watch_screen(screen)
+        QApplication.instance().screenAdded.connect(self.watch_screen)
+        QApplication.instance().screenRemoved.connect(self.reposition)
+        self.probes = queue.Queue()
+        self.probing = False
+        self.last_second = 0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(40)
@@ -291,6 +302,23 @@ class Island(QWidget):
             self.message = '示例数据'
             self.show()
 
+    def watch_screen(self, screen):
+        screen.availableGeometryChanged.connect(self.reposition)
+        screen.geometryChanged.connect(self.reposition)
+
+    def reposition(self, *_):
+        QTimer.singleShot(0, self.keep_visible)
+
+    def keep_visible(self):
+        self.place(self.pos())
+
+    def place(self, point, screen=None):
+        area = (screen or self.screen() or QApplication.primaryScreen()).availableGeometry()
+        dest = QPoint(max(area.left(), min(point.x(), area.right()+1-self.width())),
+                      max(area.top(), min(point.y(), area.bottom()+1-self.height())))
+        if self.pos() != dest:
+            self.move(dest)
+
     def set_motion(self, enabled):
         self.motion = enabled
         self.update()
@@ -300,6 +328,7 @@ class Island(QWidget):
         self.force_visible_until = time.time() + 15
         self.show()
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.keep_visible()
         self.raise_()
         self.activateWindow()
         QApplication.alert(self, 0)
@@ -310,13 +339,27 @@ class Island(QWidget):
             self.last_read = time.time()
             self.worker.commands.put((self.worker.generation, 'read', None))
 
+    def probe(self):
+        try:
+            self.probes.put((host_running(), credential_stamp()))
+        except (OSError, psutil.Error):
+            self.probes.put(None)
+
     def tick(self):
         now = time.time()
-        if not self.demo and now-self.last_sync >= 2:
+        dirty = not self.events.empty()
+        if not self.demo and not self.probing and now-self.last_sync >= 2:
             self.last_sync = now
-            should_show = (host_running() or os.environ.get('QUOTANOOK_ALWAYS_SHOW') == '1'
-                           or now < self.force_visible_until)
-            current = (should_show, credential_stamp())
+            self.probing = True
+            threading.Thread(target=self.probe, daemon=True).start()
+        result = None
+        if not self.probes.empty():
+            result = self.probes.get_nowait()
+            self.probing = False
+        if result is not None:
+            running, stamp = result
+            should_show = running or os.environ.get('QUOTANOOK_ALWAYS_SHOW') == '1' or now < self.force_visible_until
+            current = (should_show, stamp)
             if current != self.state:
                 self.state = current
                 self.worker.generation += 1
@@ -331,6 +374,7 @@ class Island(QWidget):
                 self.refresh()
         while not self.events.empty():
             generation, kind, value = self.events.get_nowait()
+            dirty = True
             if generation != self.worker.generation:
                 continue
             if kind == 'snapshot':
@@ -343,8 +387,10 @@ class Island(QWidget):
                 if kind == 'error':
                     self.snapshot = None
                     self.busy = False
-        if self.isVisible():
+        if self.isVisible() and (dirty or (not self.drag_origin and
+                (self.motion or (self.expanded and int(now) != self.last_second)))):
             self.update()
+        self.last_second = int(now)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -473,9 +519,9 @@ class Island(QWidget):
     def mouseMoveEvent(self,event):
         if self.drag_origin:
             delta=event.globalPosition().toPoint()-self.drag_origin[0]
-            if delta.manhattanLength()>3:
+            if self.dragged or delta.manhattanLength()>3:
                 self.dragged=True
-                self.move(self.drag_origin[1]+delta)
+                self.place(self.drag_origin[1]+delta, QApplication.screenAt(event.globalPosition().toPoint()))
         elif self.expanded:
             x,y=event.position().x(),event.position().y()
             hovered = 'refresh' if 260<=x<=292 and 12<=y<=45 else ('collapse' if 300<=x<=332 and 12<=y<=45 else None)
@@ -505,7 +551,7 @@ class Island(QWidget):
             center=self.x()+self.width()//2
             self.expanded=not self.expanded
             self.setFixedSize(350,350) if self.expanded else self.setFixedSize(240,40)
-            self.move(center-self.width()//2,self.y())
+            self.place(QPoint(center-self.width()//2,self.y()))
 
     def reset_credit(self):
         data=self.snapshot
