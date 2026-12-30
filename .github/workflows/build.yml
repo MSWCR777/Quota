@@ -7,11 +7,12 @@ permissions:
   contents: read
 jobs:
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: bash macos/build.sh
       - run: dist/Quota.app/Contents/MacOS/CodexQuotaIsland --self-test
+      - run: dist/Quota.app/Contents/MacOS/CodexQuotaIsland --layout-test
       - run: dist/Quota.app/Contents/MacOS/CodexQuotaIsland --transport-test
       - run: ditto -c -k --sequesterRsrc --keepParent dist/Quota.app dist/Quota-macOS.zip
       - uses: actions/upload-artifact@v4
