@@ -33,7 +33,7 @@ def userpid(h):
 real=bool(windows())
 print('OFFICIAL',real,flush=True)
 def clean(h,_):
-    if gui.GetWindowText(h)=='System Properties':gui.ShowWindow(h,con.SW_HIDE)
+    if gui.IsWindowVisible(h) and gui.GetWindowText(h) and gui.GetClassName(h) not in ('Progman','WorkerW','Shell_TrayWnd') and not any(h==v[0] for v in windows()):gui.ShowWindow(h,con.SW_HIDE)
 gui.EnumWindows(clean,None)
 if real:client=windows()[0][0]
 else:
@@ -63,6 +63,7 @@ if gui.GetWindowRect(gui.FindWindow(None,'Quota'))[2]-gui.GetWindowRect(gui.Find
 time.sleep(1)
 gui.ShowWindow(client,con.SW_MINIMIZE)
 time.sleep(3)
+gui.EnumWindows(lambda h,_:gui.ShowWindow(h,con.SW_HIDE) if gui.GetClassName(h) in ("ConsoleWindowClass","CASCADIA_HOSTING_WINDOW_CLASS") else None,None)
 print('INITIAL',visible(),flush=True)
 dx=390;dy=185
 path=[(0,C+250,586),(1.65,C+220,H-21),(2,C+220,H-21),(4,C-54,41),(5,C-54,41),(6.4,C+61,41),(7,C+61,41),
@@ -118,5 +119,5 @@ enc.stdin.close()
 assert enc.wait()==0
 proc.terminate()
 print('recorded seconds',time.perf_counter()-start)
-data=base64.b64encode(open('cloud.mp4','rb').read()).decode()
-for i in range(0,len(data),3000):print('VIDEO_FRAME:'+data[i:i+3000])
+os.makedirs('../dist/Quota',exist_ok=True)
+os.replace("cloud.mp4","../dist/Quota/cloud.mp4")
