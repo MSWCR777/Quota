@@ -38,6 +38,8 @@ else:
             self.update()
         def reset_credit(self):
             dialog=ResetCreditDialog(self.snapshot['credit_items'],self)
+            dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,True)
+            QTimer.singleShot(90, dialog.raise_)
             dialog.move(self.x()-5,self.y()+20)
             dialog.exec()
     widget=Offline()
