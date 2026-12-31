@@ -60,19 +60,24 @@ if sys.platform == 'win32':
     import team_store, uuid
     team = Team('a'*20,'sb_publishable_test')
     team.refresh = 'synthetic-session'
+    team.account = island.scope = 'testA'
     with patch.object(team_store, 'TARGET', 'Quota/Test/'+str(uuid.uuid4())):
         try:
             team_store.save(team)
-            assert team_store.load()['refresh'] == team.refresh
+            assert team_store.load('testA')['refresh'] == team.refresh
             with patch.object(Team,'sync',return_value={}):
                 assert island.restore_team()
                 assert island.team_action.isChecked()
+                island.bind_scope('testB')
+                assert island.team is None and island.personal_action.isChecked()
+                assert not island.logout_action.isVisible() and team_store.load('testB') is None
+                island.bind_scope('testA')
                 island.select_personal()
                 assert not island.team and island.personal_action.isChecked()
                 assert island.restore_team()
                 assert island.team.refresh == team.refresh
                 island.sign_out()
-                assert not island.team and team_store.load() is None
+                assert not island.team and team_store.load('testA') is None
         finally:
-            team_store.forget()
+            team_store.forget('testA')
     print('PASS: credential persistence, resume and logout')

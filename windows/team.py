@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import hashlib
+from core import credential_stamp
 import sys
 import os
 from pathlib import Path
@@ -40,6 +41,7 @@ class Team:
         self.url = 'https://' + project + '.supabase.co'
         self.project = project
         self.account = None
+        self.stamp = None
         self.save_refresh = None
         self.key = key
         self.client = str(uuid.uuid4())
@@ -52,7 +54,7 @@ class Team:
         self.cancelled = False
 
     def post(self, path, data):
-        if self.cancelled:
+        if self.cancelled or (self.stamp is not None and credential_stamp() != self.stamp):
             raise InterruptedError()
         headers = {'Content-Type': 'application/json', 'apikey': self.key}
         if path.startswith('/rest/'):

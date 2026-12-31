@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QD
     QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
 from team import Team, preset
 import team_store
-from core import Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
+from core import read_scoped_snapshot, Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
 
 
 def windows_session_id():
@@ -119,8 +119,7 @@ class Worker(threading.Thread):
                         self.keys.resolve(snapshot['account'], credit_id)
                     self.events.put((generation, 'message', {'reset': '重置成功', 'alreadyRedeemed': '此请求已完成',
                         'noCredit': '没有可用重置卡', 'nothingToReset': '当前无需重置'}.get(outcome, '结果未确认，重试会复用原请求')))
-                data = parse_snapshot(self.session.request('account/rateLimits/read'))
-                data['stamp'] = self.session.stamp
+                data = read_scoped_snapshot(self.session)
                 self.events.put((generation, 'snapshot', data))
             except Exception as error:
                 self.events.put((generation, 'error', str(error)))
@@ -348,7 +347,9 @@ class Island(QWidget):
         self.team_pool = ThreadPoolExecutor(max_workers=1)
         self.session_lock = threading.Lock()
         self.member_dialog = None
-        self.restore_pending = not demo and self.settings.value('teamActive', False, type=bool)
+        self.restore_pending = False
+        self.scope = None
+        self.scope_epoch = 0
         menu.addSeparator()
         self.personal_action = menu.addAction('个人模式', self.select_personal)
         self.team_action = menu.addAction('团队模式', self.team_menu)
@@ -359,7 +360,7 @@ class Island(QWidget):
         self.team_info.setEnabled(False)
         self.members_action = menu.addAction('查看三人用量', self.show_members)
         self.logout_action = menu.addAction('退出团队账号', self.sign_out)
-        self.logout_action.setVisible(not demo and self.settings.value('teamRemembered',False,type=bool))
+        self.logout_action.setVisible(False)
         self.end_team()
         self.team_action.setChecked(self.restore_pending)
         self.personal_action.setChecked(not self.restore_pending)
@@ -374,20 +375,34 @@ class Island(QWidget):
             self.message = '示例数据'
             self.show()
 
+    def bind_scope(self, scope):
+        if self.scope == scope:
+            return
+        self.end_team()
+        self.scope_epoch += 1
+        self.scope = scope
+        known = bool(scope and self.settings.value('teamRemembered/'+scope,False,type=bool))
+        self.restore_pending = bool(known and self.settings.value('teamActive/'+scope,False,type=bool))
+        self.logout_action.setVisible(known)
+        self.personal_action.setChecked(not self.restore_pending)
+        self.team_action.setChecked(self.restore_pending)
+
     def select_personal(self):
         self.restore_pending = False
-        if not self.demo:
-            self.settings.setValue('teamActive', False)
+        if not self.demo and self.scope:
+            self.settings.setValue('teamActive/'+self.scope, False)
         self.end_team()
 
     def sign_out(self):
+        if not self.scope:
+            return
         self.select_personal()
         try:
-            team_store.forget()
+            team_store.forget(self.scope)
         except Exception:
             self.tray.showMessage('退出未完成', '无法清除 Windows 凭据管理器中的团队登录，请重试')
             return
-        if not self.demo: self.settings.setValue('teamRemembered', False)
+        if not self.demo: self.settings.setValue('teamRemembered/'+self.scope, False)
         self.logout_action.setVisible(False)
 
     def show_members(self):
@@ -419,13 +434,13 @@ class Island(QWidget):
     def restore_team(self):
         self.restore_pending = False
         try:
-            saved = team_store.load()
+            saved = team_store.load(self.scope)
             if not saved:
                 self.select_personal()
-                if not self.demo: self.settings.setValue('teamRemembered', False)
+                if not self.demo: self.settings.setValue('teamRemembered/'+self.scope, False)
                 self.logout_action.setVisible(False)
                 return False
-            if saved['account'] != self.snapshot.get('account'):
+            if saved['account'] != self.scope:
                 self.select_personal()
                 self.tray.showMessage('已暂停团队同步', 'Codex 账号已变化，请退出团队账号再登录')
                 return True
@@ -447,7 +462,8 @@ class Island(QWidget):
         self.team_next = 0
         self.team_info.setText('正在连接团队…')
         self.team_info.setVisible(True)
-        self.team.account = self.snapshot.get('account')
+        self.team.account = self.scope
+        self.team.stamp = self.snapshot.get('stamp')
         self.team.save_refresh = self.persist_team
         self.sync_team(login)
 
@@ -460,6 +476,10 @@ class Island(QWidget):
         self.team_action.setChecked(bool(self.team or self.restore_pending))
         if self.team:
             return
+        if not self.demo and not self.scope:
+            self.tray.showMessage('个人模式', '尚未确认 GPT 账号，团队同步已暂停')
+            return
+        epoch = self.scope_epoch
         if not self.week():
             self.tray.showMessage('团队模式', '请先连接 Codex 并等待周额度返回')
             return
@@ -494,6 +514,9 @@ class Island(QWidget):
         form.addWidget(button)
         fields[2 if saved else 0].setFocus()
         if not dialog.exec():
+            return
+        if epoch != self.scope_epoch or not self.week() or (not self.demo and self.snapshot.get('stamp') != credential_stamp()):
+            self.tray.showMessage('团队模式', '账号已变化，请重新登录')
             return
         project, key, email, password = [field.text() for field in fields]
         if saved and not advanced.isChecked():
@@ -542,8 +565,8 @@ class Island(QWidget):
                 self.members = data.get('members') or []
                 self.members_action.setVisible(bool(self.members))
                 if not self.demo:
-                    self.settings.setValue('teamActive', True)
-                    self.settings.setValue('teamRemembered', True)
+                    self.settings.setValue('teamActive/'+self.scope, True)
+                    self.settings.setValue('teamRemembered/'+self.scope, True)
                     self.logout_action.setVisible(True)
                 remaining = float(data['remaining'])
                 level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
@@ -659,8 +682,7 @@ class Island(QWidget):
             current = (should_show, stamp)
             if current != self.state:
                 dirty = True
-                if self.team and self.state and self.state[1] != current[1]:
-                    self.select_personal()
+                self.bind_scope(None)
                 self.state = current
                 self.worker.generation += 1
                 self.snapshot = None
@@ -678,6 +700,13 @@ class Island(QWidget):
             if generation != self.worker.generation:
                 continue
             if kind == 'snapshot':
+                if value.get('stamp') != credential_stamp():
+                    self.bind_scope(None)
+                    self.snapshot = None
+                    self.busy = False
+                    self.last_sync = 0
+                    continue
+                self.bind_scope(value.get('scope'))
                 self.snapshot = value
                 self.busy = False
                 if self.message == '正在连接…':
@@ -685,12 +714,14 @@ class Island(QWidget):
             else:
                 self.message = value
                 if kind == 'error':
+                    self.bind_scope(None)
                     self.snapshot = None
                     self.busy = False
         if self.restore_pending and self.week():
             self.restore_team()
-        if self.team and self.snapshot and self.team.account != self.snapshot.get('account'):
-            self.select_personal()
+        if self.team and not self.demo and self.team.stamp != credential_stamp():
+            self.bind_scope(None)
+            self.last_sync = 0
         if self.team:
             self.sync_team()
         if self.isVisible() and self.expanded and not self.motion:

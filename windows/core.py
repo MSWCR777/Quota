@@ -169,3 +169,29 @@ class Session:
         for pipe in (self.process.stdin, self.process.stdout):
             if pipe:
                 pipe.close()
+
+
+def account_scope(account_id, email):
+    if not isinstance(account_id, str) or not isinstance(email, str):
+        return None
+    if not account_id.strip() or not email.strip():
+        return None
+    return hashlib.sha256((account_id+'\0'+email.strip().lower()).encode()).hexdigest()
+
+
+def read_scoped_snapshot(session):
+    def identity():
+        try:
+            user = session.request('account/read', {'refreshToken': False}).get('account') or {}
+            return user.get('email') if user.get('type') == 'chatgpt' else None
+        except (RuntimeError, AttributeError):
+            return None
+
+    before = identity()
+    data = parse_snapshot(session.request('account/rateLimits/read'))
+    after = identity()
+    if before != after or session.stamp != credential_stamp():
+        raise RuntimeError('账号切换中，暂停同步')
+    data['scope'] = account_scope(data['account'], after)
+    data['stamp'] = session.stamp
+    return data
