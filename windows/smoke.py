@@ -46,7 +46,12 @@ with patch('main.preset',return_value=('a'*20,'sb_publishable_test')), patch.obj
 assert island.team is None
 island.team = Team("a"*20, "sb_publishable_test")
 island.team.deadline = int(island.week()["reset"])
-island.team_result = 12.0
+assert not island.grab().isNull()
+island.result_deadline = island.team.deadline
+island.team_result = 85.0
+assert not island.grab().isNull()
+island.expanded = False
+island.setFixedSize(240,40)
 assert not island.grab().isNull()
 island.end_team()
 assert island.team is None and island.week()["remaining"] == 97

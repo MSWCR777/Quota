@@ -129,3 +129,15 @@ class Team:
         for day, n in self.days.items():
             result = report(day, n)
         return result
+
+
+def weekly_share(balance):
+    """Convert a personal 0–100 balance to points of the full weekly pool."""
+    return f'{max(0, min(100, balance))/3:.2f}%'
+
+
+def display_window(window, team_active, deadline, balance):
+    if not team_active or window['duration'] != 10080:
+        return window
+    pending = balance is None or int(window['reset']) != deadline or window['reset'] <= time.time()
+    return dict(window, remaining=0 if pending else balance, estimate=True, pending=pending)

@@ -27,6 +27,16 @@ struct QuotaWindow: Equatable {
     let durationMinutes: Int
     let resetsAt: Date
 
+    var team = false
+    var pending = false
+    var amount: String {
+        if pending { return "待同步" }
+        return team ? weeklyShare(remainingPercent) : percent(remainingPercent)
+    }
+    var usedLabel: String {
+        if pending { return "已用 —" }
+        return "已用 " + (team ? weeklyShare(usedPercent) : percent(usedPercent))
+    }
     var remainingPercent: Double { max(0, min(100, 100 - usedPercent)) }
 }
 
@@ -561,10 +571,10 @@ struct CompactIslandView: View {
             GPTLogo(size: 20)
                 .frame(width: 24, height: 24)
             if let primary = store.snapshot?.primary {
-                CompactQuotaMetric(window: primary)
+                CompactQuotaMetric(window: team.display(primary))
                 Rectangle().fill(.white.opacity(0.16)).frame(width: 0.5, height: 20)
                 if let weekly = store.snapshot?.secondary {
-                    CompactQuotaMetric(window: team.estimate(weekly) ?? weekly, estimated: team.estimate(weekly) != nil)
+                    CompactQuotaMetric(window: team.display(weekly))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
@@ -631,22 +641,22 @@ struct GPTLogo: View {
 
 struct CompactQuotaMetric: View {
     let window: QuotaWindow
-    var estimated = false
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(estimated ? "周估" : windowLabel(window.durationMinutes))
+                Text(window.team ? "周估" : windowLabel(window.durationMinutes))
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.white.opacity(0.60))
                 Spacer(minLength: 1)
-                Text(percent(window.remainingPercent))
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                Text(window.amount)
+                    .lineLimit(1).minimumScaleFactor(0.78)
+                    .font(.system(size: window.team ? 11 : 13, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
             }
             TotalQuotaBar(used: window.usedPercent)
         }
         .frame(maxWidth: .infinity)
-        .accessibilityLabel("\(windowLabel(window.durationMinutes))，剩余\(percent(window.remainingPercent))")
+        .accessibilityLabel((window.team ? "个人周份额估算" : windowLabel(window.durationMinutes)) + "，剩余" + window.amount)
     }
 }
 
@@ -780,11 +790,11 @@ struct ExpandedIslandView: View {
                 if let snapshot = store.snapshot {
                     VStack(spacing: 12) {
                         if let primary = snapshot.primary {
-                            QuotaRow(title: windowName(primary.durationMinutes), window: primary, now: context.date)
+                            QuotaRow(window: team.display(primary), now: context.date)
                         }
                         if let secondary = snapshot.secondary {
                             Rectangle().fill(.white.opacity(0.12)).frame(height: 0.5)
-                            QuotaRow(title: team.estimate(secondary) == nil ? windowName(secondary.durationMinutes) : "个人周份额（估算）", window: team.estimate(secondary) ?? secondary, now: context.date)
+                            QuotaRow(window: team.display(secondary), now: context.date)
                         }
                     }
                     .padding(.horizontal, 24)
@@ -1103,30 +1113,29 @@ struct ResetDialogButtonStyle: ButtonStyle {
 }
 
 struct QuotaRow: View {
-    let title: String
     let window: QuotaWindow
     let now: Date
 
     var body: some View {
         VStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(windowLabel(window.durationMinutes))
+                Text(window.team ? "我的周份额（估算）" : windowLabel(window.durationMinutes))
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.white.opacity(0.92))
                 Spacer()
-                Text(percent(window.remainingPercent))
+                Text(window.amount)
                     .font(.system(size: 22, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
-                Text("剩余")
+                Text(window.pending ? "" : "剩余")
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.36))
             }
 
             TotalQuotaBar(used: window.usedPercent)
             HStack {
-                Text("已用 \(percent(window.usedPercent))")
+                Text(window.usedLabel)
                 Spacer()
-                Text("总量 100%")
+                Text(window.team ? "个人上限 33.33%" : "总量 100%")
             }
             .font(.system(size: 10))
             .foregroundStyle(.white.opacity(0.52))

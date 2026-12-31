@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
     QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
-from team import Team, preset
+from team import Team, preset, weekly_share, display_window
 import team_store
 from core import read_scoped_snapshot, Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
 
@@ -419,12 +419,12 @@ class Island(QWidget):
             synced = member['synced']
             if synced:
                 stamp = time.strftime('%m-%d %H:%M', time.localtime(synced))
-                layout.addWidget(QLabel(f"{member['tokens']:,} Tokens   ·   个人估算剩余 {member['remaining']:.1f}%"))
+                layout.addWidget(QLabel(f"{member['tokens']:,} Tokens   ·   个人估算剩余 {weekly_share(member['remaining'])}"))
                 layout.addWidget(QLabel('最近同步  ' + stamp))
             else:
                 layout.addWidget(QLabel('本周尚未同步'))
             layout.addSpacing(12)
-        layout.addWidget(QLabel('每人占周额度的三分之一，剩余比例按个人份额计算。'))
+        layout.addWidget(QLabel('每人上限 33.33%，数字以整周总额度为基准。'))
         close = QPushButton('关闭')
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
@@ -571,11 +571,12 @@ class Island(QWidget):
                     self.logout_action.setVisible(True)
                 remaining = float(data['remaining'])
                 level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
-                self.team_info.setText(f"{data['name']} · 估算剩余 {remaining:.1f}% · {data['tokens']} tokens")
+                self.team_info.setText(f"{data['name']} · 估算剩余 {weekly_share(remaining)} · {data['tokens']} tokens")
                 if level > self.team_level:
-                    self.tray.showMessage('团队周额度提醒', f'个人份额预计剩余 {remaining:.1f}%，仅提醒')
+                    self.tray.showMessage('团队周额度提醒', f'个人份额预计剩余 {weekly_share(remaining)}，仅提醒')
                 self.team_level = level
                 self.team_result = remaining
+                self.result_deadline = self.request_deadline
                 self.team_logged_in = True
             except Exception as exc:
                 self.members_action.setVisible(False)
@@ -600,6 +601,7 @@ class Island(QWidget):
             self.team_level = 0
             self.team_result = None
         self.team_next = time.monotonic() + 60
+        self.request_deadline = int(week["reset"])
         self.team_task = self.team_pool.submit(self.team.sync, week, login)
 
     def watch_screen(self, screen):
@@ -816,16 +818,19 @@ class Island(QWidget):
                 p.restore()
         text(15,26 if not self.expanded else 36,'Q',17,'#ffffff',QFont.Weight.Bold)
         windows = (self.snapshot or {}).get('windows',[])
-        if self.team and self.team_result is not None:
-            windows = [dict(w, remaining=self.team_result, estimate=True)
-                       if w['duration']==10080 and int(w['reset'])==self.team.deadline else w for w in windows]
+        if self.team or self.restore_pending:
+            windows = [display_window(w, True, getattr(self, 'result_deadline', None),
+                                      self.team_result) for w in windows]
+        for win in windows:
+            if win.get('estimate'):
+                win['amount'] = '待同步' if win['pending'] else weekly_share(win['remaining'])
         if not self.expanded:
             if not windows:
                 text(45,25,'点击查看连接状态',10)
             for i,win in enumerate(windows[:2]):
                 x=45+i*96
                 text(x,18,self.label(win),8,'#b2bdb5')
-                text(x+43,18,f"{win['remaining']:.0f}%",10,'#ffffff',QFont.Weight.DemiBold)
+                text(x+(29 if win.get("estimate") else 43),18,win.get("amount",f"{win['remaining']:.0f}%"),9 if win.get("estimate") else 10,'#ffffff',QFont.Weight.DemiBold)
                 bar(x,26,80,win['remaining'])
         else:
             text(43,35,'Quota',16,'#ffffff',QFont.Weight.DemiBold)
@@ -840,10 +845,16 @@ class Island(QWidget):
             for i,win in enumerate(windows[:2]):
                 y=92+i*88
                 text(24,y,'我的周份额（估算）' if win.get('estimate') else self.label(win),12,'#f5f7f5',QFont.Weight.Medium)
-                text(235,y,f"{win['remaining']:.0f}% 剩余",12,'#ffffff',QFont.Weight.DemiBold)
+                amount = win.get('amount',f"{win['remaining']:.0f}%")
+                text(210 if win.get('estimate') else 235,y,amount if win.get('pending') else amount+' 剩余',12,'#ffffff',QFont.Weight.DemiBold)
                 bar(24,y+12,302,win['remaining'])
-                text(24,y+34,f"已用 {100-win['remaining']:.0f}%",9,'#a0aaa3')
-                text(264,y+34,'总量 100%',9,'#a0aaa3')
+                if win.get('estimate'):
+                    used = '—' if win['pending'] else weekly_share(100-win['remaining'])
+                    text(24,y+34,'已用 '+used,9,'#a0aaa3')
+                    text(212,y+34,'个人上限 33.33%',9,'#a0aaa3')
+                else:
+                    text(24,y+34,f"已用 {100-win['remaining']:.0f}%",9,'#a0aaa3')
+                    text(264,y+34,'总量 100%',9,'#a0aaa3')
                 seconds=max(0,int(win['reset']-time.time()))
                 text(24,y+51,f'{seconds//3600} 小时 {seconds%3600//60} 分后恢复',9,'#87928b')
             credits=(self.snapshot or {}).get('credits')

@@ -86,3 +86,18 @@ class ScopeTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 team.post('/rest/v1/rpc/quota_sync',{})
             network.assert_not_called()
+
+
+class ShareTests(unittest.TestCase):
+    def test_personal_points(self):
+        import time
+        from team import display_window, weekly_share
+        end = int(time.time())+600
+        week = dict(remaining=76, duration=10080, reset=end)
+        short = dict(remaining=44, duration=300, reset=end)
+        self.assertEqual([weekly_share(v) for v in (100,85,76,0)],['33.33%','28.33%','25.33%','0.00%'])
+        self.assertIs(display_window(week,False,end,85),week)
+        self.assertIs(display_window(short,True,end,85),short)
+        self.assertTrue(display_window(week,True,end,None)['pending'])
+        self.assertTrue(display_window(week,True,end-1,85)['pending'])
+        self.assertEqual(display_window(week,True,end,85)['remaining'],85)

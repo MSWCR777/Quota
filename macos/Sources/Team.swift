@@ -73,6 +73,10 @@ struct TeamPreset: Decodable {
     }
 }
 
+func weeklyShare(_ value: Double) -> String {
+    String(format:"%.2f%%", min(100,max(0,value))/3)
+}
+
 struct TeamReport: Decodable {
     let members: [TeamMember]?
     let name: String
@@ -256,7 +260,7 @@ final class TeamMode: ObservableObject {
         guard let members = report?.members else { return }
         let box = NSAlert()
         box.messageText = "本周团队用量"
-        box.informativeText = "每人占周额度的三分之一。剩余比例按个人份额估算。"
+        box.informativeText = "每人上限 33.33%，数字以整周总额度为基准。"
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -271,7 +275,7 @@ final class TeamMode: ObservableObject {
             var subtitle = "本周尚未同步"
             if let time = member.synced {
                 let stamp = DateFormatter.localizedString(from:Date(timeIntervalSince1970:time),dateStyle:.short,timeStyle:.short)
-                subtitle = "\(member.tokens.formatted()) Tokens    ·    个人估算剩余 \(percent(member.remaining))\n最近同步  \(stamp)"
+                subtitle = "\(member.tokens.formatted()) Tokens    ·    个人估算剩余 \(weeklyShare(member.remaining))\n最近同步  \(stamp)"
             }
             let detail = NSTextField(labelWithString:subtitle)
             detail.maximumNumberOfLines = 2
@@ -312,9 +316,12 @@ final class TeamMode: ObservableObject {
         }
     }
 
-    func estimate(_ window: QuotaWindow) -> QuotaWindow? {
-        guard let report, window.durationMinutes == 10080, window.resetsAt == deadline else { return nil }
-        return QuotaWindow(usedPercent: 100-report.remaining, durationMinutes: 10080, resetsAt: window.resetsAt)
+    func display(_ window: QuotaWindow) -> QuotaWindow {
+        guard active, window.durationMinutes == 10080 else { return window }
+        guard let report, window.resetsAt == deadline, window.resetsAt > Date() else {
+            return QuotaWindow(usedPercent:100, durationMinutes:10080, resetsAt:window.resetsAt, team:true, pending:true)
+        }
+        return QuotaWindow(usedPercent:100-report.remaining, durationMinutes:10080, resetsAt:window.resetsAt, team:true)
     }
 
     func stop() {
@@ -404,7 +411,7 @@ final class TeamMode: ObservableObject {
                         }
                         login = nil
                         report = data
-                        status = "\(data.name) · 估算剩余 \(percent(data.remaining)) · \(data.tokens) tokens"
+                        status = "\(data.name) · 估算剩余 \(weeklyShare(data.remaining)) · \(data.tokens) tokens"
                         let next = data.remaining <= 0 ? 3 : data.remaining <= 10 ? 2 : data.remaining <= 30 ? 1 : 0
                         if next > level { alert("团队周份额提醒 · "+status) }
                         level = next
