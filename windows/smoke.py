@@ -53,3 +53,26 @@ assert island.team is None and island.week()["remaining"] == 97
 island.tray.hide()
 island.close()
 print('PASS: process recognition plus animated compact and expanded rendering, demo only')
+
+# Verify an isolated, synthetic credential round trip in Windows CI.
+import sys
+if sys.platform == 'win32':
+    import team_store, uuid
+    team = Team('a'*20,'sb_publishable_test')
+    team.refresh = 'synthetic-session'
+    with patch.object(team_store, 'TARGET', 'Quota/Test/'+str(uuid.uuid4())):
+        try:
+            team_store.save(team)
+            assert team_store.load()['refresh'] == team.refresh
+            with patch.object(Team,'sync',return_value={}):
+                assert island.restore_team()
+                assert island.team_action.isChecked()
+                island.select_personal()
+                assert not island.team and island.personal_action.isChecked()
+                assert island.restore_team()
+                assert island.team.refresh == team.refresh
+                island.sign_out()
+                assert not island.team and team_store.load() is None
+        finally:
+            team_store.forget()
+    print('PASS: credential persistence, resume and logout')

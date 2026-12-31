@@ -60,7 +60,13 @@ begin
     'remaining',greatest(0,100-baseline-3*charged),'unassigned',
     baseline+case when all_tokens=0 then used-baseline else 0 end)
   into result from quota_private.dashboard where uid=me and deadline=p_deadline;
-  return result;
+  return result || jsonb_build_object('members', (
+    select jsonb_agg(jsonb_build_object(
+      'label',(select u.email from auth.users u where u.id=d.uid), 'mine',uid=me, 'tokens',tokens,
+      'remaining',greatest(0,100-baseline-3*charged),
+      'synced',floor(extract(epoch from last_sync))) order by slot)
+    from quota_private.dashboard d where deadline=p_deadline and enabled
+  ));
 end $$;
 revoke all on function public.quota_sync(bigint,numeric,uuid,date,bigint) from public,anon;
 grant execute on function public.quota_sync(bigint,numeric,uuid,date,bigint) to authenticated;

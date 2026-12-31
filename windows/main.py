@@ -17,6 +17,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
     QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
 from team import Team, preset
+import team_store
 from core import Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
 
 
@@ -345,11 +346,24 @@ class Island(QWidget):
         motion.setChecked(self.motion)
         motion.toggled.connect(self.set_motion)
         self.team_pool = ThreadPoolExecutor(max_workers=1)
-        self.team_action = menu.addAction('团队模式…（可选）', self.team_menu)
-        self.team_action.setEnabled(not demo)
+        self.session_lock = threading.Lock()
+        self.member_dialog = None
+        self.restore_pending = not demo and self.settings.value('teamActive', False, type=bool)
+        menu.addSeparator()
+        self.personal_action = menu.addAction('个人模式', self.select_personal)
+        self.team_action = menu.addAction('团队模式', self.team_menu)
+        for action in (self.personal_action, self.team_action):
+            action.setCheckable(True)
+            action.setEnabled(not demo)
         self.team_info = menu.addAction('')
         self.team_info.setEnabled(False)
+        self.members_action = menu.addAction('查看三人用量', self.show_members)
+        self.logout_action = menu.addAction('退出团队账号', self.sign_out)
+        self.logout_action.setVisible(not demo and self.settings.value('teamRemembered',False,type=bool))
         self.end_team()
+        self.team_action.setChecked(self.restore_pending)
+        self.personal_action.setChecked(not self.restore_pending)
+        menu.addSeparator()
         menu.addAction('退出', self.quit)
         self.menu = menu
         self.tray.setContextMenu(menu)
@@ -360,18 +374,102 @@ class Island(QWidget):
             self.message = '示例数据'
             self.show()
 
+    def select_personal(self):
+        self.restore_pending = False
+        if not self.demo:
+            self.settings.setValue('teamActive', False)
+        self.end_team()
+
+    def sign_out(self):
+        self.select_personal()
+        try:
+            team_store.forget()
+        except Exception:
+            self.tray.showMessage('退出未完成', '无法清除 Windows 凭据管理器中的团队登录，请重试')
+            return
+        if not self.demo: self.settings.setValue('teamRemembered', False)
+        self.logout_action.setVisible(False)
+
+    def show_members(self):
+        dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
+        dialog.setWindowTitle('团队用量 · 本周')
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 18)
+        for member in self.members:
+            label = QLabel(member['label'] + ('  ·  我' if member['mine'] else ''))
+            label.setTextFormat(Qt.PlainText)
+            label.setStyleSheet('font-size:15px;font-weight:600')
+            layout.addWidget(label)
+            synced = member['synced']
+            if synced:
+                stamp = time.strftime('%m-%d %H:%M', time.localtime(synced))
+                layout.addWidget(QLabel(f"{member['tokens']:,} Tokens   ·   个人估算剩余 {member['remaining']:.1f}%"))
+                layout.addWidget(QLabel('最近同步  ' + stamp))
+            else:
+                layout.addWidget(QLabel('本周尚未同步'))
+            layout.addSpacing(12)
+        layout.addWidget(QLabel('每人占周额度的三分之一，剩余比例按个人份额计算。'))
+        close = QPushButton('关闭')
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        self.member_dialog = dialog
+        dialog.exec()
+        self.member_dialog = None
+
+    def restore_team(self):
+        self.restore_pending = False
+        try:
+            saved = team_store.load()
+            if not saved:
+                self.select_personal()
+                if not self.demo: self.settings.setValue('teamRemembered', False)
+                self.logout_action.setVisible(False)
+                return False
+            if saved['account'] != self.snapshot.get('account'):
+                self.select_personal()
+                self.tray.showMessage('已暂停团队同步', 'Codex 账号已变化，请退出团队账号再登录')
+                return True
+            team = Team(saved['project'], saved['key'])
+            team.refresh = saved['refresh']
+            team.account = saved['account']
+        except Exception:
+            self.select_personal()
+            self.tray.showMessage('团队模式', '无法读取系统凭据，请重新登录')
+            return False
+        self.team = team
+        self.begin_team()
+        return True
+
+    def begin_team(self, login=None):
+        self.personal_action.setChecked(False)
+        self.team_action.setChecked(True)
+        self.team_logged_in = login is None
+        self.team_next = 0
+        self.team_info.setText('正在连接团队…')
+        self.team_info.setVisible(True)
+        self.team.account = self.snapshot.get('account')
+        self.team.save_refresh = self.persist_team
+        self.sync_team(login)
+
+    def persist_team(self, team):
+        with self.session_lock:
+            if not team.cancelled:
+                team_store.save(team)
+
     def team_menu(self):
+        self.team_action.setChecked(bool(self.team or self.restore_pending))
         if self.team:
-            self.end_team()
             return
         if not self.week():
             self.tray.showMessage('团队模式', '请先连接 Codex 并等待周额度返回')
+            return
+        if not self.demo and self.logout_action.isVisible() and self.restore_team():
             return
         saved = preset()
         dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
         dialog.setWindowTitle('Quota · 团队登录')
         form = QVBoxLayout(dialog)
-        form.addWidget(QLabel('登录后同步本机 Token 数、周用量和重置时间。\n仅估算和提醒，请使用独立团队密码。'))
+        form.addWidget(QLabel('登录后同步本机 Token 数、周用量和重置时间。\n团队成员可查看彼此邮箱和汇总用量。系统将记住登录。'))
         fields = []
         for title in ('Supabase 项目 ID（20 位）', 'sb_publishable_…', '团队邮箱', '团队密码（请勿使用 GPT 密码）'):
             field = QLineEdit()
@@ -407,8 +505,7 @@ class Island(QWidget):
         except ValueError:
             self.tray.showMessage('团队模式', '请检查项目 ID、公开密钥和登录信息')
             return
-        self.team_action.setText('退出团队 · 恢复个人模式')
-        self.sync_team((email.strip(), password))
+        self.begin_team((email.strip(), password))
 
     def week(self):
         return next((w for w in (self.snapshot or {}).get('windows', [])
@@ -416,9 +513,15 @@ class Island(QWidget):
 
     def end_team(self):
         if getattr(self, "team", None):
-            self.team.cancelled = True
+            with self.session_lock:
+                self.team.cancelled = True
+        if self.member_dialog:
+            self.member_dialog.reject()
+        self.members = []
+        self.members_action.setVisible(False)
         self.team = self.team_result = self.team_task = None
-        self.team_action.setText('团队模式…（可选）')
+        self.team_action.setChecked(False)
+        self.personal_action.setChecked(True)
         self.team_info.setVisible(False)
         self.team_level = 0
         self.update()
@@ -436,6 +539,12 @@ class Island(QWidget):
             task, self.team_task = self.team_task, None
             try:
                 data = task.result()
+                self.members = data.get('members') or []
+                self.members_action.setVisible(bool(self.members))
+                if not self.demo:
+                    self.settings.setValue('teamActive', True)
+                    self.settings.setValue('teamRemembered', True)
+                    self.logout_action.setVisible(True)
                 remaining = float(data['remaining'])
                 level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
                 self.team_info.setText(f"{data['name']} · 估算剩余 {remaining:.1f}% · {data['tokens']} tokens")
@@ -444,10 +553,15 @@ class Island(QWidget):
                 self.team_level = level
                 self.team_result = remaining
                 self.team_logged_in = True
-            except Exception:
+            except Exception as exc:
+                self.members_action.setVisible(False)
                 self.team_result = None
+                if getattr(exc, 'code', None) in (400, 401, 403) and '/auth/' in getattr(exc, 'url', ''):
+                    self.sign_out()
+                    self.tray.showMessage('团队模式', '登录已失效或密码不正确，请重新登录')
+                    return
                 if not self.team_logged_in:
-                    self.end_team()
+                    self.select_personal()
                     self.tray.showMessage('登录失败', '请检查团队配置、成员权限、网络及周重置时间')
                     return
                 self.team_info.setText('同步失败 · 自动重试或退出后重新登录')
@@ -546,7 +660,7 @@ class Island(QWidget):
             if current != self.state:
                 dirty = True
                 if self.team and self.state and self.state[1] != current[1]:
-                    self.end_team()
+                    self.select_personal()
                 self.state = current
                 self.worker.generation += 1
                 self.snapshot = None
@@ -573,6 +687,10 @@ class Island(QWidget):
                 if kind == 'error':
                     self.snapshot = None
                     self.busy = False
+        if self.restore_pending and self.week():
+            self.restore_team()
+        if self.team and self.snapshot and self.team.account != self.snapshot.get('account'):
+            self.select_personal()
         if self.team:
             self.sync_team()
         if self.isVisible() and self.expanded and not self.motion:

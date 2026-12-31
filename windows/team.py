@@ -38,6 +38,9 @@ class Team:
         if not re.fullmatch('[a-z0-9]{20}', project) or not re.fullmatch('sb_publishable_[A-Za-z0-9_-]+', key):
             raise ValueError('请输入项目 ID 和公开密钥')
         self.url = 'https://' + project + '.supabase.co'
+        self.project = project
+        self.account = None
+        self.save_refresh = None
         self.key = key
         self.client = str(uuid.uuid4())
         self.deadline = None
@@ -109,12 +112,16 @@ class Team:
             self.auth(*login)
         elif self.expires <= time.time():
             self.auth()
+            if self.save_refresh:
+                self.save_refresh(self)
         deadline = int(week['reset'])
         def report(day, n):
             return self.post('/rest/v1/rpc/quota_sync', dict(p_deadline=deadline,
                 p_used=100-week['remaining'], p_client=self.client, p_day=day, p_tokens=n))
         if login:
             report(datetime.now(timezone.utc).date().isoformat(), 0)
+            if self.save_refresh:
+                self.save_refresh(self)
             self.started = time.time()
         self.scan(Path(os.getenv('CODEX_HOME', Path.home()/'.codex'))/'sessions', deadline)
         for day, n in self.days.items():
