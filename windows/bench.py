@@ -37,6 +37,8 @@ def pixel_walk(widget):
           "max_step", max(steps), "end", positions[-1], "paints", widget.paints, flush=True)
 
 
+    assert set(steps) == {1} and positions[-1] == 0, positions
+
 class Meter(Island):
     paints = 0
 

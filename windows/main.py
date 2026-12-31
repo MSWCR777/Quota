@@ -245,6 +245,45 @@ class ResetCreditDialog(QDialog):
         ''')
 
 
+class PixelDrag:
+    """Keep the original HWND offset in device pixels on the starting monitor."""
+    def __init__(self, widget):
+        from ctypes import wintypes as w
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [('size', w.DWORD), ('monitor', w.RECT),
+                        ('work', w.RECT), ('flags', w.DWORD)]
+
+        self.hwnd = w.HWND(int(widget.winId()))
+        self.screen = widget.screen()
+        self.scale = widget.devicePixelRatioF()
+        self.user = ctypes.WinDLL('user32')
+        monitor_for = self.user.MonitorFromWindow
+        monitor_for.restype = w.HANDLE
+        monitor = w.HANDLE(monitor_for(self.hwnd, 2))
+        info = MonitorInfo(ctypes.sizeof(MonitorInfo))
+        rect = w.RECT()
+        if not (self.user.GetMonitorInfoW(monitor, ctypes.byref(info))
+                and self.user.GetWindowRect(self.hwnd, ctypes.byref(rect))):
+            raise OSError("Cannot read monitor geometry")
+        self.x, self.y = rect.left, rect.top
+        self.last = (self.x, self.y)
+        self.left, self.top = info.work.left, info.work.top
+        self.right = info.work.right - (rect.right - rect.left)
+        self.bottom = info.work.bottom - (rect.bottom - rect.top)
+
+    def move(self, delta):
+        x = max(self.left, min(self.right, self.x + round(delta.x()*self.scale)))
+        y = max(self.top, min(self.bottom, self.y + round(delta.y()*self.scale)))
+        if (x, y) == self.last:
+            return True
+        # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE. Leave compositing to Windows.
+        if not self.user.SetWindowPos(self.hwnd, None, x, y, 0, 0, 0x0015):
+            return False
+        self.last = (x, y)
+        return True
+
+
 class Island(QWidget):
     def __init__(self, demo=False):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
@@ -261,6 +300,7 @@ class Island(QWidget):
         self.countdown = None
         self.snapshot = None
         self.message = '正在连接…'
+        self.pixel_drag = None
         self.drag_origin = None
         self.dragged = False
         self.events = queue.Queue()
@@ -318,6 +358,7 @@ class Island(QWidget):
         screen.geometryChanged.connect(self.reposition)
 
     def reposition(self, *_):
+        self.pixel_drag = None
         QTimer.singleShot(0, self.keep_visible)
 
     def keep_visible(self):
@@ -349,6 +390,7 @@ class Island(QWidget):
 
     def hideEvent(self, event):
         self.animation.stop()
+        self.pixel_drag = None
         self.drag_origin = None
         super().hideEvent(event)
 
@@ -548,16 +590,31 @@ class Island(QWidget):
 
     def mousePressEvent(self,event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.drag_origin=(event.globalPosition().toPoint(),self.pos())
+            self.drag_origin = (event.globalPosition(), self.pos())
             self.animation.stop()
-            self.dragged=False
+            self.dragged = False
+            self.pixel_drag = None
+            if os.name == 'nt':
+                try:
+                    self.pixel_drag = PixelDrag(self)
+                except OSError:
+                    pass  # Retain Qt placement if native geometry is unavailable.
 
     def mouseMoveEvent(self,event):
         if self.drag_origin:
-            delta=event.globalPosition().toPoint()-self.drag_origin[0]
-            if self.dragged or delta.manhattanLength()>3:
-                self.dragged=True
-                self.place(self.drag_origin[1]+delta, QApplication.screenAt(event.globalPosition().toPoint()))
+            point = event.globalPosition()
+            delta = point - self.drag_origin[0]
+            if not self.dragged and delta.manhattanLength() < 2:
+                return
+            self.dragged = True
+            screen = QApplication.screenAt(point.toPoint())
+            native = self.pixel_drag
+            if native and screen == native.screen and self.devicePixelRatioF() == native.scale:
+                if native.move(delta):
+                    return
+            # After a screen/DPI change the old physical offset is no longer valid.
+            self.pixel_drag = None
+            self.place(self.drag_origin[1] + delta.toPoint(), screen)
         elif self.expanded:
             x,y=event.position().x(),event.position().y()
             hovered = 'refresh' if 260<=x<=292 and 12<=y<=45 else ('collapse' if 300<=x<=332 and 12<=y<=45 else None)
@@ -567,13 +624,16 @@ class Island(QWidget):
                 self.update()
 
     def leaveEvent(self,event):
+        if self.drag_origin:
+            return super().leaveEvent(event)
         self.hovered_control = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self,event):
-        self.drag_origin=None
+        self.pixel_drag = None
+        self.drag_origin = None
         self.sync_animation()
         if self.dragged or event.button()!=Qt.MouseButton.LeftButton:
             return

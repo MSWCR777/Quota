@@ -545,7 +545,7 @@ struct CompactIslandView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: hovering)
         .onTapGesture(perform: toggle)
         .simultaneousGesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { dragChanged($0.translation) }
                 .onEnded { _ in dragEnded() }
         )
@@ -811,7 +811,7 @@ struct ExpandedIslandView: View {
         // labels, progress bars and padding, shares the compact panel drag logic.
         .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .gesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { dragChanged($0.translation) }
                 .onEnded { _ in dragEnded() }
         )
@@ -1293,7 +1293,10 @@ final class IslandWindowController: NSObject {
     private func dragChanged(_ translation: CGSize) {
         if dragStartOrigin == nil {
             dragStartOrigin = panel.frame.origin
-            dragStartMouseLocation = NSEvent.mouseLocation
+            // Include movement before SwiftUI recognized the gesture.
+            let cursor = NSEvent.mouseLocation
+            dragStartMouseLocation = NSPoint(x: cursor.x - translation.width,
+                                             y: cursor.y + translation.height)
         }
         guard let start = dragStartOrigin,
               let mouseStart = dragStartMouseLocation else { return }
