@@ -52,7 +52,7 @@ h1{font-size:29px;letter-spacing:-.8px}small,p,summary{color:#a7c3b8}section,det
 <script>
 const sqlText=__SQL__, source=__EDGE__
 const $=id=>document.getElementById(id), msg=s=>$('msg').textContent=s
-const scope=location.hash.slice(1);location.hash=''
+const scope=location.hash.slice(1);void 0
 $('scope').textContent=/^[a-f0-9]{64}$/.test(scope)?scope:'请从已连接 GPT 账号的额度岛打开'
 let token='',mode='admin',project='',key='',activePool=[]
 function config(){
@@ -75,7 +75,7 @@ async function request(path,data){
 }
 const rpc=data=>request('functions/v1/quota-admin',data)
 function bind(id,fn){$(id).onclick=async()=>{msg('');$(id).disabled=true;try{config();await fn()}catch(e){msg(e.message)}finally{$(id).disabled=false}}}
-async function copy(text){try{await navigator.clipboard.writeText(text);msg('已复制')}catch{$('fallback').hidden=false;$('guide').hidden=false;$('fallback').value=text;$('fallback').select();msg('请手动复制选中文字')}}
+async function copy(text){try{if(!navigator.clipboard){const t=document.createElement('textarea');t.value=text;document.body.append(t);t.select();const ok=document.execCommand('copy');t.remove();if(!ok)throw Error()}else await navigator.clipboard.writeText(text);msg('已复制')}catch{$('fallback').hidden=false;$('guide').hidden=false;$('fallback').value=text;$('fallback').select();msg('请手动复制选中文字')}}
 bind('probe',async()=>{await request('auth/v1/health');msg('身份服务可用，管理员登录后可核验数据库和函数')})
 bind('share',()=>copy('quota2:'+project+':'+key))
 bind('sql',()=>{if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test($('uid').value))throw Error('请检查管理员 UUID');return copy(sqlText.replace('ADMIN_UUID',$('uid').value))})
@@ -100,7 +100,7 @@ bind('enter',async()=>{
  $('manage').hidden=false;$('signin').hidden=document.querySelector('nav').hidden=true
  }catch(e){token='';throw e}finally{if(!token)$('project').disabled=$('key').disabled=false}
 })
-$('leave').onclick=()=>{token='';location.reload()}
+$('leave').onclick=()=>{token='';$('manage').hidden=true;$('signin').hidden=document.querySelector('nav').hidden=false;$('project').disabled=$('key').disabled=false;$('initial').value=$('confirm').value='';$('list').replaceChildren();$('roster').replaceChildren();$('target').replaceChildren();msg('已退出管理')}
 function render(data){
  const pools=data.pools||{};activePool=pools[scope]||[]
  $('total').textContent='已创建 '+Object.keys(pools).length+' 个独立额度池。切换 GPT 账号后重新打开管理页，可管理对应额度池。'

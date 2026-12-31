@@ -348,6 +348,7 @@ final class TeamMode: ObservableObject {
 
     func bind(_ scope: String?) {
         guard bound != scope else { return }
+        if self === TeamMode.shared { TeamConsole.shared.closeForAccountChange() }
         stop()
         live = nil; memoryOnly = false
         revision += 1

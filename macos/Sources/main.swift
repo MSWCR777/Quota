@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 import Combine
 
 func currentCredentialStamp() -> String {
@@ -768,6 +769,68 @@ struct MemberBalanceRow: View {
     }
 }
 
+@MainActor
+final class TeamConsole: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate {
+    static let shared = TeamConsole()
+    private var window: NSWindow?
+    private var account: String?
+
+    func present(_ scope: String) {
+        guard scope.range(of:"^[a-f0-9]{64}$", options:.regularExpression) != nil,
+              let file = Bundle.main.url(forResource:"QuotaTeam",withExtension:"html"),
+              let source = try? String(contentsOf:file,encoding:.utf8) else { return }
+        if account != scope { window?.close() }
+        if window == nil {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let web = WKWebView(frame:.zero,configuration:config)
+            web.uiDelegate = self
+            web.navigationDelegate = self
+            let panel = NSWindow(contentRect:NSRect(x:0,y:0,width:690,height:710),
+                styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+            panel.title = "Quota · 团队管理"
+            panel.minSize = NSSize(width:400,height:440)
+            panel.isReleasedWhenClosed = false
+            panel.level = NSWindow.Level(rawValue:NSWindow.Level.statusBar.rawValue + 2)
+            panel.delegate = self
+            panel.contentView = web
+            panel.center()
+            window = panel
+            account = scope
+            web.loadHTMLString(source.replacingOccurrences(of:"location.hash.slice(1)",with:"'"+scope+"'"),baseURL:nil)
+        }
+        NSApp.activate(ignoringOtherApps:true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window?.contentView = nil
+        window = nil
+        account = nil
+    }
+
+    func closeForAccountChange() { window?.close() }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = action.request.url, url.scheme == "about" { decisionHandler(.allow); return }
+        if let url = action.request.url, url.scheme == "https", url.host == "supabase.com" {
+            NSWorkspace.shared.open(url)
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message:String,
+                 initiatedByFrame frame:WKFrameInfo, completionHandler:@escaping (Bool)->Void) {
+        guard let window else { completionHandler(false); return }
+        let box = NSAlert()
+        box.messageText = message
+        box.addButton(withTitle:"确认")
+        box.addButton(withTitle:"取消")
+        box.beginSheetModal(for:window) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+}
+
 private struct LoginStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration.textFieldStyle(.plain).font(.system(size:12))
@@ -792,13 +855,7 @@ struct ModePage: View {
     private static let preset = TeamPreset.load()
     private var size: Int { team.report?.capacity ?? 3 }
     private func console() {
-        guard let scope = store.snapshot?.scope,
-              let page = Bundle.main.url(forResource:"QuotaTeam",withExtension:"html"),
-              var url = URLComponents(url:page,resolvingAgainstBaseURL:false) else { return }
-        url.fragment = scope
-        if let destination = url.url, let browser = NSWorkspace.shared.urlForApplication(toOpen:URL(string:"https://supabase.com")!) {
-            NSWorkspace.shared.open([destination],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration())
-        }
+        if let scope = store.snapshot?.scope { TeamConsole.shared.present(scope) }
     }
 
     var body: some View {
@@ -1676,6 +1733,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        let menu = NSMenu()
+        let edit = NSMenu(title:"编辑")
+        let item = NSMenuItem()
+        menu.addItem(item)
+        item.submenu = edit
+        for (title,command,key) in [("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a"),("撤销","undo:","z")] {
+            edit.addItem(withTitle:title,action:Selector(command),keyEquivalent:key)
+        }
+        NSApp.mainMenu = menu
         let store = QuotaStore()
         self.store = store
         islandController = IslandWindowController(store: store)

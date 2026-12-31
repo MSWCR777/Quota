@@ -1,6 +1,8 @@
 """Quota Windows desktop edition. Run --demo for a credential-free preview."""
 import hashlib
 import webbrowser
+import tempfile
+import re
 import math
 import ntpath
 import os
@@ -479,8 +481,13 @@ class Island(QWidget):
     def open_console(self):
         base = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
         path = base / 'QuotaTeam.html'
-        if path.is_file() and self.scope:
-            webbrowser.open(path.as_uri() + '#' + self.scope)
+        if path.is_file() and self.scope and re.fullmatch('[a-f0-9]{64}',self.scope):
+            if not hasattr(self,'console_dir'):
+                self.console_dir = tempfile.TemporaryDirectory(prefix='Quota-')
+            page = Path(self.console_dir.name) / ('QuotaTeam-'+self.scope[:12]+'.html')
+            source = path.read_text(encoding='utf-8')
+            page.write_text(source.replace('location.hash.slice(1)',repr(self.scope)),encoding='utf-8')
+            webbrowser.open(page.as_uri())
         else:
             self.tray.showMessage('团队管理','请先连接 GPT，并确认已安装 QuotaTeam.html')
 
