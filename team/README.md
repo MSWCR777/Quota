@@ -32,4 +32,4 @@ update quota_private.members set enabled=false where slot=2;
 - 周期首次上报时已消耗的百分比单独保留，将剩余部分平均分成三份。之后用官方累计消耗增量乘以个人 Token 占比。比如从满额开始，官方消耗 60%，三人 Token 比例 3:2:1，个人份额分别剩余 10%、40%、70%。还没有 Token 数据时不分摊新增消耗。比例会随同步修正，可能回升。只能提醒，不能拦截请求。
 - 仅统计登录后本机 CODEX_HOME/sessions 中 event_msg 的 token_count 记录，累加 last_token_usage.total_tokens。每分钟同步当前登录会话的每日累计数，断网后在同一会话内重试。切换用户前请等待同步。离线退出、日志缺失或重复、远端执行、不同模型和缓存都可能导致偏差。客户端自报的数据可被修改，不适合作为收费或审计凭证。
 - 登录由所选项目的 Auth 服务处理。统计请求只发送 UTC 日期、随机会话编号、Token 累计数、官方周消耗比例和重置时间。不会上传聊天内容、日志文件、官方账号 ID 或凭证。应用不将团队密码和令牌写盘。已同步的统计保存在管理员的项目，退出不会删除历史。管理员负责备份、保留期限和删除。
-- 在隔离目录复制 setup.sql 和 test.mjs，安装 @electric-sql/pglite 后运行 node test.mjs 可测试分摊和权限。该测试模拟 Auth 身份，不连接真实项目。
+- 在隔离目录复制 setup.sql、admin.sql 和 test.mjs，安装 @electric-sql/pglite 后运行 node test.mjs 可测试分摊和权限。该测试模拟 Auth 身份，不连接真实项目。

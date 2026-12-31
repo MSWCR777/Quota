@@ -59,7 +59,7 @@ class Team:
                 continue
             stat = path.stat()
             offset = self.offsets.get(path, 0)
-            if stat.st_mtime < self.started or stat.st_size <= offset:
+            if stat.st_mtime < self.started - 2 or stat.st_size <= offset:
                 continue
             with path.open('rb') as file:
                 file.seek(offset)

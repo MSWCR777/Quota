@@ -18,6 +18,7 @@ class TeamTests(unittest.TestCase):
     def test_local_aggregation(self):
         team = Team('a'*20, 'sb_publishable_test')
         now = datetime.now(timezone.utc)
+        team.started = now.timestamp() - 30  # independent of filesystem clock resolution
         end = int(now.timestamp())+86400
         def record(when):
             return json.dumps(dict(type='event_msg',timestamp=when.isoformat(),

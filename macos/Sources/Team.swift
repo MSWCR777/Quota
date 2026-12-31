@@ -37,7 +37,7 @@ struct LocalUsage {
             let attrs = try url.resourceValues(forKeys: [.contentModificationDateKey,.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
             let offset = offsets[url] ?? 0
             guard attrs.isRegularFile == true, attrs.isSymbolicLink != true,
-                  (attrs.contentModificationDate ?? .distantPast) >= started,
+                  (attrs.contentModificationDate ?? .distantPast) >= started.addingTimeInterval(-2),
                   UInt64(attrs.fileSize ?? 0) > offset else { continue }
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }
