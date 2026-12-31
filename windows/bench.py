@@ -1,5 +1,6 @@
 """Exercise a real desktop window without connecting to Codex."""
 import statistics
+import psutil
 import time
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
@@ -12,6 +13,11 @@ class Meter(Island):
         self.paints += 1
         super().paintEvent(event)
 
+# Limit only this test process, never the installed app or the runner itself.
+process = psutil.Process()
+if hasattr(process, "cpu_affinity"):
+    process.cpu_affinity(process.cpu_affinity()[:1])
+    print("CPU affinity", process.cpu_affinity(), flush=True)
 print("HOST", host_running(), flush=True)
 app = QApplication([])
 widget = Meter(demo=True)

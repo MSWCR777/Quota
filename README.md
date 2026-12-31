@@ -7,7 +7,9 @@
 A tiny floating nook for your Codex quota. macOS + Windows.
 
 240 × 40 的桌面额度岛，完整底槽代表 100%，翡翠绿显示剩余，深灰显示已用。
-点击展开、拖动移动，微粒和柔光让状态保持轻盈。
+点击展开，拖动移动。默认关闭持续动效，保留额度刷新和倒计时。
+
+想开启视频里的动态光效，可在 Windows 右键托盘图标选择「动态效果」，或在 macOS 右键额度岛选择「开启动效」。偏好会自动保存。
 
 ## 49 秒看懂 Quota
 
@@ -30,7 +32,7 @@ A tiny floating nook for your Codex quota. macOS + Windows.
 | 账号同步 | 登录文件元数据变化时重连 | 登录文件元数据变化时重连 |
 | 跟随 Codex | 应用进程启动 / 退出 | 桌面进程启动 / 退出；托盘驻留 |
 | 重置卡 | 确认、持久化幂等重试 | 确认、持久化幂等重试 |
-| 验证状态 | 本机编译及假服务测试 | 数据与离屏界面测试；真实 Windows 桌面待验证 |
+| 验证状态 | 云端编译、布局及模拟服务测试 | 云端桌面拖动、边界和重绘测试 |
 
 Windows 初版为预览版。CI 在两个系统构建并上传产物；构建成功不等同于真实账号、DPI 和多屏测试通过。
 
@@ -63,7 +65,7 @@ python -m venv .venv
 .venv\Scripts\python main.py
 ```
 
-右键托盘图标可刷新、关闭动态效果或退出。没有 Codex 桌面应用、只使用 CLI 时：
+右键托盘图标可刷新、切换动态效果或退出。没有 Codex 桌面应用、只使用 CLI 时：
 
 ```powershell
 $env:QUOTANOOK_ALWAYS_SHOW = '1'
