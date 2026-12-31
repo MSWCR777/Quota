@@ -35,6 +35,15 @@ assert expanded_a != expanded_b, 'animated expanded background did not change'
 assert island.snapshot['windows'][0]['remaining']==80
 assert island.team is None and not island.team_info.isVisible()
 from team import Team
+from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton
+def inspect_login(dialog):
+    assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 2
+    next(b for b in dialog.findChildren(QPushButton) if b.isCheckable()).click()
+    assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 4
+    return 0
+with patch('main.preset',return_value=('a'*20,'sb_publishable_test')), patch.object(QDialog,'exec',inspect_login):
+    island.team_menu()
+assert island.team is None
 island.team = Team("a"*20, "sb_publishable_test")
 island.team.deadline = int(island.week()["reset"])
 island.team_result = 12.0

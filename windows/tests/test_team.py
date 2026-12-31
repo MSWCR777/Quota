@@ -10,6 +10,18 @@ from team import Team
 
 
 class TeamTests(unittest.TestCase):
+    def test_preset(self):
+        import hashlib
+        from team import preset
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp)/'QuotaTeam.json'
+            self.assertIsNone(preset(f))
+            pair = ('a'*20,'sb_publishable_test')
+            f.write_text(json.dumps(dict(project=pair[0],key=pair[1])))
+            self.assertIsNone(preset(f))
+            with patch('team.TEAM_DIGEST', hashlib.sha256('|'.join(pair).encode()).hexdigest()):
+                self.assertEqual(preset(f),pair)
+
     def test_reject_untrusted_host_and_secret(self):
         for project, key in [('https://evil.invalid','sb_publishable_test'), ('a'*20,'sb_secret_test')]:
             with self.assertRaises(ValueError):

@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
     QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
-from team import Team
+from team import Team, preset
 from core import Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
 
 
@@ -367,23 +367,39 @@ class Island(QWidget):
         if not self.week():
             self.tray.showMessage('团队模式', '请先连接 Codex 并等待周额度返回')
             return
+        saved = preset()
         dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
-        dialog.setWindowTitle('Quota · 可选团队模式')
+        dialog.setWindowTitle('Quota · 团队登录')
         form = QVBoxLayout(dialog)
-        form.addWidget(QLabel('仅在登录后读取本机 Codex 用量。\n向团队项目同步 Token 数、周用量和重置时间。\n仅估算和提醒，不限制官方账号。只使用可信项目。'))
+        form.addWidget(QLabel('登录后同步本机 Token 数、周用量和重置时间。\n仅估算和提醒，请使用独立团队密码。'))
         fields = []
         for title in ('Supabase 项目 ID（20 位）', 'sb_publishable_…', '团队邮箱', '团队密码（请勿使用 GPT 密码）'):
             field = QLineEdit()
             field.setPlaceholderText(title)
-            form.addWidget(field)
             fields.append(field)
         fields[-1].setEchoMode(QLineEdit.Password)
+        advanced = QPushButton('高级设置 · 其他项目')
+        if saved:
+            form.addWidget(QLabel('Quota-Team · ' + saved[0]))
+            advanced.setCheckable(True)
+            form.addWidget(advanced)
+        for field in fields[:2]:
+            form.addWidget(field)
+            if saved:
+                field.hide()
+                advanced.toggled.connect(field.setVisible)
+        for field in fields[2:]:
+            form.addWidget(field)
         button = QPushButton('登录并开启同步')
+        button.setDefault(True)
         button.clicked.connect(dialog.accept)
         form.addWidget(button)
+        fields[2 if saved else 0].setFocus()
         if not dialog.exec():
             return
         project, key, email, password = [field.text() for field in fields]
+        if saved and not advanced.isChecked():
+            project, key = saved
         try:
             if not email.strip() or not password:
                 raise ValueError()

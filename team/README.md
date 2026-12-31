@@ -33,3 +33,7 @@ update quota_private.members set enabled=false where slot=2;
 - 仅统计登录后本机 CODEX_HOME/sessions 中 event_msg 的 token_count 记录，累加 last_token_usage.total_tokens。每分钟同步当前登录会话的每日累计数，断网后在同一会话内重试。切换用户前请等待同步。离线退出、日志缺失或重复、远端执行、不同模型和缓存都可能导致偏差。客户端自报的数据可被修改，不适合作为收费或审计凭证。
 - 登录由所选项目的 Auth 服务处理。统计请求只发送 UTC 日期、随机会话编号、Token 累计数、官方周消耗比例和重置时间。不会上传聊天内容、日志文件、官方账号 ID 或凭证。应用不将团队密码和令牌写盘。已同步的统计保存在管理员的项目，退出不会删除历史。管理员负责备份、保留期限和删除。
 - 在隔离目录复制 setup.sql、admin.sql 和 test.mjs，安装 @electric-sql/pglite 后运行 node test.mjs 可测试分摊和权限。该测试模拟 Auth 身份，不连接真实项目。
+
+### 预配置版本
+
+带有匹配的 QuotaTeam.json 的专用安装包只需输入邮箱和团队密码。Windows 将文件放在 Quota.exe 旁，macOS 在签名前放入应用的 Contents/Resources 中。程序会核对预置配置摘要以防止误连其他项目。高级设置可以连接其他团队，通用构建保留手动输入。请勿将成员邮箱或密码写入配置文件。

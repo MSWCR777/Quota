@@ -81,6 +81,10 @@ enum IslandTests {
         let store = QuotaStore()
         let controller = IslandWindowController(store: store)
         precondition(TeamMode.shared.status.isEmpty)
+        if Bundle.main.url(forResource: "QuotaTeam", withExtension: "json") != nil {
+            precondition(TeamPreset.load() != nil)
+            print("PASS: verified team preset")
+        }
         controller.verifyLayout()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

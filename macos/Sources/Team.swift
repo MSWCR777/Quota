@@ -1,5 +1,19 @@
 import AppKit
 import Foundation
+import CryptoKit
+
+struct TeamPreset: Decodable {
+    let project: String
+    let key: String
+
+    static func load(_ url: URL? = Bundle.main.url(forResource: "QuotaTeam", withExtension: "json")) -> TeamPreset? {
+        guard let url, let data = try? Data(contentsOf: url),
+              let value = try? JSONDecoder().decode(TeamPreset.self, from: data) else { return nil }
+        let digest = SHA256.hash(data: Data((value.project + "|" + value.key).utf8))
+        guard digest.map({ String(format: "%02x", $0) }).joined() == "bd9d04eb8e337748b8b6a7cf7b02b858e910c9e67472e4c1e147cb8dba776844" else { return nil }
+        return value
+    }
+}
 
 struct TeamReport: Decodable {
     let name: String
@@ -150,26 +164,44 @@ final class TeamMode: ObservableObject {
         if task != nil { stop(); return }
         guard let first = store.snapshot?.secondary, first.durationMinutes == 10080, first.resetsAt > Date()
         else { alert("请先连接 Codex 并等待周额度返回"); return }
-        let box = NSAlert()
-        box.messageText = "可选团队模式"
-        box.informativeText = "登录后读取本机 Codex 用量，向团队项目同步 Token 数、周用量和重置时间。仅估算和提醒。只使用可信项目。"
+        var saved = TeamPreset.load()
         let fields: [NSTextField] = [NSTextField(), NSTextField(), NSTextField(), NSSecureTextField()]
-        let stack = NSStackView(views: fields)
-        stack.orientation = .vertical
-        stack.frame = NSRect(x:0,y:0,width:340,height:128)
         for (field,title) in zip(fields,["Supabase 项目 ID（20 位）","sb_publishable_…","团队邮箱","团队密码（请勿使用 GPT 密码）"]) {
             field.placeholderString = title
             field.widthAnchor.constraint(equalToConstant: 336).isActive = true
         }
-        box.accessoryView = stack
-        box.addButton(withTitle:"登录并开启同步"); box.addButton(withTitle:"取消")
-        box.window.level = .popUpMenu
         NSApp.activate(ignoringOtherApps: true)
-        guard box.runModal() == .alertFirstButtonReturn else { return }
-        let project = fields[0].stringValue, key = fields[1].stringValue
+        while true {
+            let box = NSAlert()
+            box.messageText = saved == nil ? "团队登录 · 自定义项目" : "Quota-Team · 团队登录"
+            box.informativeText = (saved.map { $0.project + "\n" } ?? "") +
+                "登录后同步本机 Token 数、周用量和重置时间。仅估算和提醒，请使用独立团队密码。"
+            let visible = saved == nil ? fields : Array(fields.suffix(2))
+            let stack = NSStackView(views: visible)
+            stack.orientation = .vertical
+            stack.frame = NSRect(x:0,y:0,width:340,height:CGFloat(visible.count*32))
+            box.accessoryView = stack
+            box.addButton(withTitle:"登录并开启同步")
+            box.addButton(withTitle:"取消")
+            if saved != nil { box.addButton(withTitle:"高级设置 · 其他项目") }
+            box.window.level = .popUpMenu
+            box.window.initialFirstResponder = visible.first
+            let response = box.runModal()
+            if response == .alertThirdButtonReturn {
+                saved = nil
+                fields[3].stringValue = ""
+                visible.forEach { $0.removeFromSuperview() }
+                continue
+            }
+            guard response == .alertFirstButtonReturn else { return }
+            break
+        }
+        let project = saved?.project ?? fields[0].stringValue
+        let key = saved?.key ?? fields[1].stringValue
         guard project.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil,
-              key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil
-        else { alert("请输入项目 ID 和公开密钥"); return }
+              key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
+              !fields[2].stringValue.isEmpty, !fields[3].stringValue.isEmpty
+        else { alert("请检查团队登录信息"); return }
         let client = TeamClient(project,key)
         var login: [String:String]? = ["email":fields[2].stringValue,"password":fields[3].stringValue]
         status = "正在登录…"

@@ -1,12 +1,31 @@
 """Optional Supabase client. No network or session reads until explicit sign-in."""
 from datetime import datetime, timezone
 import json
+import hashlib
+import sys
 import os
 from pathlib import Path
 import re
 import time
 import urllib.request
 import uuid
+
+
+TEAM_DIGEST = "bd9d04eb8e337748b8b6a7cf7b02b858e910c9e67472e4c1e147cb8dba776844"
+
+
+def preset(path=None):
+    if path is None:
+        base = sys.executable if getattr(sys, 'frozen', False) else __file__
+        path = Path(base).parent / 'QuotaTeam.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        project, key = data['project'], data['key']
+        if hashlib.sha256((project + '|' + key).encode()).hexdigest() == TEAM_DIGEST:
+            return project, key
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
