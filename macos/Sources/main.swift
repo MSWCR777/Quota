@@ -769,6 +769,8 @@ struct ModePage: View {
     @ObservedObject var team: TeamMode
     @ObservedObject var store: QuotaStore
     @AppStorage("quotaMotion") private var motion = false
+    private enum LoginField: Hashable { case project, key, email, password }
+    @FocusState private var loginFocus: LoginField?
     @State private var project = ""
     @State private var key = ""
     @State private var email = ""
@@ -798,11 +800,18 @@ struct ModePage: View {
                 if !team.status.isEmpty { Text(team.status).foregroundStyle(.orange) }
                 Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
                 if custom || Self.preset == nil {
-                    TextField("Supabase 项目 ID", text:$project)
-                    TextField("sb_publishable_…", text:$key)
+                    TextField("Supabase 项目 ID", text:$project).focused($loginFocus, equals:.project)
+                    TextField("sb_publishable_…", text:$key).focused($loginFocus, equals:.key)
                 }
-                TextField("团队邮箱", text:$email)
-                SecureField("团队密码（请勿使用 GPT 密码）", text:$password)
+                TextField("团队邮箱", text:$email).focused($loginFocus, equals:.email)
+                    .onAppear {
+                        DispatchQueue.main.async {
+                            guard !team.active, loginFocus == nil else { return }
+                            loginFocus = Self.preset == nil ? .project : .email
+                        }
+                    }
+                    .onSubmit { loginFocus = .password }
+                SecureField("团队密码（请勿使用 GPT 密码）", text:$password).focused($loginFocus, equals:.password)
                 HStack {
                     Toggle("临时登录（不用钥匙串）", isOn:$temporary).disabled(team.remembered)
                     Spacer()
@@ -1343,6 +1352,24 @@ func creditRemainingBadge(_ credit: ResetCredit, now: Date) -> String {
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    // Accessory panels have no standard Edit menu. Route shortcuts only to
+    // the active field editor, preserving secure-field copy restrictions.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let editor = firstResponder as? NSTextView, editor.isFieldEditor {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": editor.paste(nil)
+            case "a": editor.selectAll(nil)
+            case "c": editor.copy(nil)
+            case "x": editor.cut(nil)
+            case "z": editor.undoManager?.undo()
+            default: return super.performKeyEquivalent(with:event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with:event)
+    }
 }
 
 final class TransparentHostingView<Content: View>: NSHostingView<Content> {
@@ -1392,6 +1419,7 @@ final class IslandWindowController: NSObject {
             defer: false
         )
         super.init()
+        panel.becomesKeyOnlyIfNeeded = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
