@@ -68,6 +68,13 @@ if sys.platform == 'win32':
             with patch.object(Team,'sync',return_value={}):
                 assert island.restore_team()
                 assert island.team_action.isChecked()
+                with patch.object(island.settings, 'value', side_effect=lambda name,*args,**kw:name.endswith('/testA')):
+                    island.bind_scope('testB')
+                    assert island.team is None and not island.restore_pending
+                    island.bind_scope('testA')
+                    assert island.restore_pending and island.logout_action.isVisible()
+                    island.bind_scope(None)
+                    assert not island.restore_pending and not island.logout_action.isVisible()
                 island.bind_scope('testB')
                 assert island.team is None and island.personal_action.isChecked()
                 assert not island.logout_action.isVisible() and team_store.load('testB') is None

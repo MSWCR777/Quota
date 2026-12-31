@@ -41,6 +41,7 @@ struct ResetCredit: Equatable, Identifiable {
 }
 
 struct QuotaSnapshot: Equatable {
+    let scope: String?
     let accountID: String?
     let authStamp: String
     let primary: QuotaWindow?
@@ -118,6 +119,7 @@ final class QuotaStore: ObservableObject {
         service.onSnapshot = { [weak self] snapshot in
             Task { @MainActor in
                 guard self?.session == currentSession else { return }
+                TeamMode.shared.bind(snapshot.scope)
                 self?.snapshot = snapshot
                 let available = snapshot.resetCreditItems
                 if self?.selectedCreditID == nil || !available.contains(where: { $0.id == self?.selectedCreditID }) {
@@ -129,6 +131,7 @@ final class QuotaStore: ObservableObject {
         service.onError = { [weak self] message in
             Task { @MainActor in
                 guard self?.session == currentSession else { return }
+                TeamMode.shared.bind(nil)
                 self?.snapshot = nil
                 self?.status = .error(message)
             }
@@ -172,6 +175,9 @@ final class CodexQuotaService {
     private var generation = 0
     private var connectionStamp = ""
     private var pendingRead: Int?
+    private var identityBefore: String?
+    private var ratePayload: [String:Any]?
+    private var readPhase = 0
     private var knownCredits: [String: Int] = [:]
     private var pendingReset: (id: Int, completion: (String) -> Void)?
     private let testExecutable: String?
@@ -305,10 +311,21 @@ final class CodexQuotaService {
 
     private func requestRateLimits() {
         guard pendingRead == nil else { return }
+        identityBefore = nil
+        ratePayload = nil
+        readStep(0)
+    }
+
+    private func readStep(_ phase: Int) {
+        readPhase = phase
         let id = nextRequestID
         nextRequestID += 1
         pendingRead = id
-        send(["method": "account/rateLimits/read", "id": id, "params": [String: Any]()])
+        if phase == 1 {
+            send(["method": "account/rateLimits/read", "id": id, "params": [String: Any]()])
+        } else {
+            send(["method": "account/read", "id": id, "params": ["refreshToken":false]])
+        }
         queue.asyncAfter(deadline: .now() + 20) { [weak self] in
             guard let self, self.pendingRead == id else { return }
             self.pendingRead = nil
@@ -348,19 +365,34 @@ final class CodexQuotaService {
             requestRateLimits()
             return
         }
-        if id == pendingRead { pendingRead = nil }
-        if let error = message["error"] as? [String: Any] {
-            let detail = error["message"] as? String ?? "Codex 返回了未知错误"
-            reportError(detail)
+        if let id, id == pendingRead {
+            pendingRead = nil
+            let result = message["result"] as? [String:Any]
+            let user = result?["account"] as? [String:Any]
+            let email = user?["type"] as? String == "chatgpt" ? user?["email"] as? String : nil
+            switch readPhase {
+            case 0:
+                identityBefore = email
+                readStep(1)
+            case 1:
+                guard let result else { reportError("无法读取当前账号额度"); return }
+                ratePayload = result
+                readStep(2)
+            default:
+                guard let payload = ratePayload, identityBefore == email else {
+                    reportError("账号切换中，暂停同步"); return
+                }
+                parseAndPublish(payload)
+                ratePayload = nil
+            }
             return
         }
-
-        if let result = message["result"] as? [String: Any],
-           result["rateLimits"] != nil || result["rateLimitsByLimitId"] != nil {
-            parseAndPublish(result)
+        if message["method"] as? String == "account/updated" {
+            pendingRead = nil
+            reportError("正在确认当前账号")
+            requestRateLimits()
             return
         }
-
         if message["method"] as? String == "account/rateLimits/updated",
            message["params"] != nil {
             // Update notifications can contain only the changed window. Read the
@@ -404,6 +436,7 @@ final class CodexQuotaService {
         if let accountID, let returnedCredits { knownCredits[accountID] = returnedCredits }
         let credits = returnedCredits ?? accountID.flatMap { knownCredits[$0] }
         let snapshot = QuotaSnapshot(
+            scope: accountScope(accountID, identityBefore),
             accountID: payload["accountId"] as? String,
             authStamp: connectionStamp,
             primary: primary,
@@ -1416,8 +1449,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let running = host != nil
         let visible = host.map(hasVisibleWindow) ?? false
         let action = syncState.update(running: running, stamp: currentCredentialStamp())
-        if case .reload = action { TeamMode.shared.personal() }
-        if running, let store { TeamMode.shared.resumeIfNeeded(store) }
+        if action != .none { TeamMode.shared.bind(nil) }
+        if action == .none, running, let store { TeamMode.shared.resumeIfNeeded(store) }
         switch action {
         case .start, .reload:
             store?.start()

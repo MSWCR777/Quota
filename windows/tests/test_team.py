@@ -56,3 +56,33 @@ class TeamTests(unittest.TestCase):
             team.sync({'reset':datetime.now().timestamp()+86400,'remaining':88},('user','pass'))
             for call in post.call_args_list:
                 self.assertEqual(set(call.args[1]), {'p_tokens','p_client','p_day','p_deadline','p_used'})
+
+
+class ScopeTests(unittest.TestCase):
+    def test_scopes(self):
+        from core import account_scope
+        a = account_scope('workspace','one@example.test')
+        self.assertNotEqual(a, account_scope('workspace','two@example.test'))
+        self.assertNotEqual(a, account_scope('other','one@example.test'))
+        self.assertEqual(a, account_scope('workspace',' ONE@example.test '))
+        self.assertIsNone(account_scope(None,'a'))
+        self.assertIsNone(account_scope('id',''))
+
+    def test_changed_identity_rejected(self):
+        from core import read_scoped_snapshot, credential_stamp
+        from unittest.mock import Mock
+        client = Mock(stamp=credential_stamp())
+        client.request.side_effect = [
+            {'account':{'type':'chatgpt','email':'one@example.test'}},
+            {'accountId':'org','rateLimits':{'secondary':{'usedPercent':2,'windowDurationMins':10080,'resetsAt':1900000000}}},
+            {'account':{'type':'chatgpt','email':'two@example.test'}}]
+        with self.assertRaises(RuntimeError):
+            read_scoped_snapshot(client)
+
+    def test_old_session_cannot_upload(self):
+        team = Team('a'*20,'sb_publishable_test')
+        team.stamp = 'old'
+        with patch('team.credential_stamp',return_value='new'), patch('urllib.request.build_opener') as network:
+            with self.assertRaises(InterruptedError):
+                team.post('/rest/v1/rpc/quota_sync',{})
+            network.assert_not_called()

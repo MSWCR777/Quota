@@ -10,6 +10,8 @@ enum IslandTests {
                   let id = request["id"] as? Int else { continue }
             var result: [String: Any] = [:]
             switch request["method"] as? String {
+            case "account/read":
+                result = ["account":["type":"chatgpt","email":"test@example.test"]]
             case "account/rateLimits/read":
                 result = ["accountId": "test-account", "rateLimits": [
                     "primary": ["usedPercent": 40, "windowDurationMins": 300, "resetsAt": 1900000000],
@@ -56,6 +58,7 @@ enum IslandTests {
         service.onError = { message in fatalError(message) }
         service.onSnapshot = { snapshot in
             precondition(snapshot.accountID == "test-account")
+            precondition(snapshot.scope == accountScope("test-account","test@example.test"))
             precondition(snapshot.primary?.remainingPercent == 60)
             precondition(snapshot.resetCredits == 2)
             precondition(snapshot.resetCreditItems.count == 1)
@@ -81,6 +84,29 @@ enum IslandTests {
         let store = QuotaStore()
         let controller = IslandWindowController(store: store)
         precondition(TeamMode.shared.status.isEmpty)
+        let suite = "Quota.ScopeTest." + UUID().uuidString
+        let prefs = UserDefaults(suiteName:suite)!
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let mode = TeamMode(defaults:prefs)
+        let a = accountScope("shared","A@example.test")!
+        let b = accountScope("shared","B@example.test")!
+        precondition(a != b && accountScope(nil,"test") == nil && accountScope("same",nil) == nil)
+        prefs.set(true,forKey:"teamActive." + a)
+        prefs.set(true,forKey:"teamRemembered." + a)
+        mode.bind(a)
+        precondition(mode.active && mode.remembered)
+        mode.bind(nil)
+        precondition(!mode.active && !mode.remembered)
+        mode.bind(b)
+        precondition(!mode.active && !mode.remembered)
+        mode.personal()
+        mode.bind(a)
+        precondition(mode.active && mode.remembered)
+        mode.personal()
+        mode.bind(b)
+        mode.bind(a)
+        precondition(!mode.active && mode.remembered)
+        print("PASS: account A / unknown / B / A, separate mode preferences")
         if ProcessInfo.processInfo.environment["QUOTA_TEST_VAULT"] == "1" {
             let vault = TeamVault(service:"Quota.Test."+UUID().uuidString)
             for value in ["first","second"] {

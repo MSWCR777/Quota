@@ -3,6 +3,13 @@ import Foundation
 import CryptoKit
 import Security
 
+func accountScope(_ id: String?, _ email: String?) -> String? {
+    guard let id, !id.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+          let email = email?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),
+          !email.isEmpty else { return nil }
+    return SHA256.hash(data: Data((id + "\0" + email).utf8)).map { String(format:"%02x",$0) }.joined()
+}
+
 struct SavedTeam: Codable {
     let project: String
     let key: String
@@ -11,7 +18,9 @@ struct SavedTeam: Codable {
 }
 
 struct TeamVault {
-    var service = "io.github.mswcr777.quota.team-v1"
+    let service: String
+    init(service: String) { self.service = service }
+    init(scope: String) { service = "io.github.mswcr777.quota.team-v2." + scope }
     private var query: [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,
          kSecAttrService as String:service,kSecAttrAccount as String:"current"]
@@ -141,6 +150,7 @@ private actor TeamClient {
     var expiry = Date.distantPast
     var usage = LocalUsage()
     let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    let stamp = currentCredentialStamp()
     let account: String?
     init(_ project: String, _ key: String, _ refresh: String, _ account: String?) {
         self.project = project; self.key = key; self.refresh = refresh; self.account = account
@@ -149,13 +159,15 @@ private actor TeamClient {
         let value = SavedTeam(project:project,key:key,refresh:refresh,account:account)
         try await MainActor.run {
             try Task.checkCancellation()
-            try TeamVault().save(value)
+            guard let scope = value.account, TeamMode.shared.bound == scope else { throw CancellationError() }
+            try TeamVault(scope:scope).save(value)
         }
     }
     deinit { session.invalidateAndCancel() }
 
     func post(_ path: String, _ body: [String: Any]) async throws -> Data {
         try Task.checkCancellation()
+        guard stamp == currentCredentialStamp() else { throw CancellationError() }
         var req = URLRequest(url: URL(string: "https://\(project).supabase.co"+path)!, timeoutInterval: 12)
         req.httpMethod = "POST"
         req.setValue(key, forHTTPHeaderField: "apikey")
@@ -208,24 +220,36 @@ final class TeamMode: ObservableObject {
     private var deadline: Date?
     private var level = 0
 
-    @Published var active = UserDefaults.standard.bool(forKey: "teamActive")
-    @Published var remembered = UserDefaults.standard.bool(forKey: "teamRemembered")
-    private let vault = TeamVault()
-    private var account: String?
+    @Published var active = false
+    @Published var remembered = false
+    private(set) var bound: String?
+    private var revision = 0
     private var panel: NSAlert?
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func bind(_ scope: String?) {
+        guard bound != scope else { return }
+        stop()
+        revision += 1
+        bound = scope
+        remembered = scope.map { defaults.bool(forKey:"teamRemembered." + $0) } ?? false
+        active = remembered && (scope.map { defaults.bool(forKey:"teamActive." + $0) } ?? false)
+    }
 
     func personal() {
         stop()
         active = false
-        UserDefaults.standard.set(false,forKey:"teamActive")
+        if let bound { defaults.set(false,forKey:"teamActive." + bound) }
     }
 
     func logout() {
+        guard let bound else { return }
         personal()
-        do { try vault.forget() }
+        do { try TeamVault(scope:bound).forget() }
         catch { alert("未能清除钥匙串中的团队登录，请重试"); return }
         remembered = false
-        UserDefaults.standard.set(false,forKey:"teamRemembered")
+        defaults.set(false,forKey:"teamRemembered." + bound)
     }
 
     func showMembers() {
@@ -264,19 +288,19 @@ final class TeamMode: ObservableObject {
     }
 
     func resumeIfNeeded(_ store: QuotaStore) {
-        guard active, let snapshot = store.snapshot else { return }
-        if task != nil {
-            if account != snapshot.accountID { personal() }
-            return
+        guard let snapshot = store.snapshot, snapshot.authStamp == currentCredentialStamp() else {
+            bind(nil); return
         }
+        bind(snapshot.scope)
+        guard active, task == nil else { return }
         guard let week = snapshot.secondary, week.durationMinutes == 10080, week.resetsAt > Date() else { return }
         resume(store)
     }
 
     private func resume(_ store: QuotaStore) {
         do {
-            guard let saved = try vault.read() else { logout(); return }
-            guard saved.account == store.snapshot?.accountID else {
+            guard let bound, let saved = try TeamVault(scope:bound).read() else { logout(); return }
+            guard saved.account == bound, bound == store.snapshot?.scope else {
                 personal()
                 alert("Codex 账号已变化，请退出团队账号再登录")
                 return
@@ -309,6 +333,9 @@ final class TeamMode: ObservableObject {
         if task != nil { return }
         guard let first = store.snapshot?.secondary, first.durationMinutes == 10080, first.resetsAt > Date()
         else { alert("请先连接 Codex 并等待周额度返回"); return }
+        guard let bound, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
+        else { alert("尚未确认 GPT 账号，团队同步已暂停"); return }
+        let epoch = revision
         if remembered { resume(store); return }
         var saved = TeamPreset.load()
         let fields: [NSTextField] = [NSTextField(), NSTextField(), NSTextField(), NSSecureTextField()]
@@ -348,28 +375,32 @@ final class TeamMode: ObservableObject {
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
               !fields[2].stringValue.isEmpty, !fields[3].stringValue.isEmpty
         else { alert("请检查团队登录信息"); return }
-        start(store,client:TeamClient(project,key,"",store.snapshot?.accountID),
+        guard revision == epoch, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
+        else { alert("账号已变化，请重新登录"); return }
+        start(store,client:TeamClient(project,key,"",bound),
               credentials:["email":fields[2].stringValue,"password":fields[3].stringValue])
     }
 
     private func start(_ store: QuotaStore, client: TeamClient, credentials: [String:String]?) {
-        account = store.snapshot?.accountID
+        guard let scope = bound, scope == store.snapshot?.scope else { return }
         active = true
         var login = credentials
         status = "正在登录…"
         let stamp = store.snapshot?.authStamp
         task = Task {
             while !Task.isCancelled {
-                guard stamp == currentCredentialStamp() else { personal(); return }
+                guard stamp == currentCredentialStamp(), scope == store.snapshot?.scope else { bind(nil); return }
                 if let week = store.snapshot?.secondary, week.durationMinutes == 10080, week.resetsAt > Date() {
                     if deadline != week.resetsAt { deadline = week.resetsAt; report = nil; level = 0 }
                     do {
                         let data = try await client.sync(week, login: login)
                         guard !Task.isCancelled else { return }
-                        if !remembered || !UserDefaults.standard.bool(forKey:"teamActive") {
+                        guard bound == scope, store.snapshot?.scope == scope,
+                              stamp == currentCredentialStamp() else { bind(nil); return }
+                        if !remembered || !defaults.bool(forKey:"teamActive." + scope) {
                             remembered = true
-                            UserDefaults.standard.set(true,forKey:"teamRemembered")
-                            UserDefaults.standard.set(true,forKey:"teamActive")
+                            defaults.set(true,forKey:"teamRemembered." + scope)
+                            defaults.set(true,forKey:"teamActive." + scope)
                         }
                         login = nil
                         report = data

@@ -112,6 +112,7 @@ class PendingKeys:
 class Session:
     def __init__(self, command):
         self.stamp = credential_stamp()
+        self.on_account_change = None
         self.inbox = queue.Queue()
         self.serial = 0
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -125,7 +126,10 @@ class Session:
         try:
             for line in self.process.stdout:
                 try:
-                    self.inbox.put(json.loads(line))
+                    message = json.loads(line)
+                    if message.get('method') == 'account/updated' and self.on_account_change:
+                        self.on_account_change()
+                    self.inbox.put(message)
                 except ValueError:
                     continue
         finally:

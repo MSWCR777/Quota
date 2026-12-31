@@ -102,6 +102,7 @@ class Worker(threading.Thread):
                     self.session = None
                 if not self.session:
                     self.session = Session([discover_codex(), 'app-server'])
+                    self.session.on_account_change = lambda g=generation: self.events.put((g,'identity',None))
                 if action == 'reset':
                     if not snapshot or snapshot['stamp'] != self.session.stamp or not snapshot.get('account'):
                         raise RuntimeError('账号已变化，请重新确认')
@@ -680,6 +681,10 @@ class Island(QWidget):
             running, stamp = result
             should_show = running or os.environ.get('QUOTANOOK_ALWAYS_SHOW') == '1' or now < self.force_visible_until
             current = (should_show, stamp)
+            if self.state and current != self.state and self.state[1] == stamp and self.team:
+                # Minimizing the desktop is not a change of identity.
+                self.state = current
+                self.setVisible(should_show)
             if current != self.state:
                 dirty = True
                 self.bind_scope(None)
@@ -692,12 +697,19 @@ class Island(QWidget):
                 self.setVisible(current[0])
                 if current[0]:
                     self.refresh()
-            if current[0] and now-self.last_read >= 45:
+            if (current[0] or self.team) and now-self.last_read >= 45:
                 self.refresh()
         while not self.events.empty():
             generation, kind, value = self.events.get_nowait()
             dirty = True
             if generation != self.worker.generation:
+                continue
+            if kind == 'identity':
+                self.bind_scope(None)
+                self.snapshot = None
+                self.message = '正在确认当前账号…'
+                if not self.busy:
+                    self.refresh()
                 continue
             if kind == 'snapshot':
                 if value.get('stamp') != credential_stamp():
