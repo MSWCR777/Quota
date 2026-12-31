@@ -904,7 +904,12 @@ struct ExpandedIslandView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 16)
 
-                if team.active || joining {
+                if joining && store.snapshot?.scope == nil {
+                    VStack(spacing:14) {
+                        Text("正在确认账号，确认后自动打开团队页面").font(.system(size:13))
+                        Button("重试") { store.refresh() }
+                    }.frame(height:180)
+                } else if team.active || joining {
                     ModePage(team:team, store:store).id(store.snapshot?.scope)
                 } else {
                 if let snapshot = store.snapshot {
@@ -990,7 +995,13 @@ struct ExpandedIslandView: View {
                     }
             }
         }
-        .onChange(of:store.snapshot?.scope) { _ in joining = false }
+        .onChange(of:store.snapshot?.scope) { [old = store.snapshot?.scope] scope in
+            if old != nil || scope == nil || team.active { joining = false }
+            else if joining && team.remembered {
+                team.toggle(store)
+                joining = !team.active
+            }
+        }
         .onChange(of:team.active) { active in if active { joining = false } }
         // Give controls first priority. The rest of the expanded panel, including
         // labels, progress bars and padding, shares the compact panel drag logic.
