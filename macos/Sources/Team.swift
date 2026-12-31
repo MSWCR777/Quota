@@ -233,7 +233,6 @@ final class TeamMode: ObservableObject {
     @Published var remembered = false
     private(set) var bound: String?
     private var revision = 0
-    private var panel: NSAlert?
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
@@ -261,41 +260,6 @@ final class TeamMode: ObservableObject {
         defaults.set(false,forKey:"teamRemembered." + bound)
     }
 
-    func showMembers() {
-        guard let members = report?.members else { return }
-        let box = NSAlert()
-        box.messageText = "本周团队用量"
-        box.informativeText = "每人上限 33.33%，数字以整周总额度为基准。"
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.frame = NSRect(x:0,y:0,width:370,height:CGFloat(members.count*78))
-        for member in members {
-            let title = NSTextField(labelWithString:member.label + (member.mine ? "  ·  我" : ""))
-            title.font = .boldSystemFont(ofSize:14)
-            title.lineBreakMode = .byTruncatingMiddle
-            title.widthAnchor.constraint(equalToConstant:366).isActive = true
-            stack.addArrangedSubview(title)
-            var subtitle = "本周尚未同步"
-            if let time = member.synced {
-                let stamp = DateFormatter.localizedString(from:Date(timeIntervalSince1970:time),dateStyle:.short,timeStyle:.short)
-                subtitle = "\(member.tokens.formatted()) Tokens    ·    个人估算剩余 \(weeklyShare(member.remaining))\n最近同步  \(stamp)"
-            }
-            let detail = NSTextField(labelWithString:subtitle)
-            detail.maximumNumberOfLines = 2
-            detail.textColor = .secondaryLabelColor
-            stack.addArrangedSubview(detail)
-            stack.setCustomSpacing(15, after:detail)
-        }
-        box.accessoryView = stack
-        box.window.level = .popUpMenu
-        box.addButton(withTitle:"关闭")
-        panel = box
-        box.runModal()
-        panel = nil
-    }
-
     func resumeIfNeeded(_ store: QuotaStore) {
         guard let snapshot = store.snapshot, snapshot.authStamp == currentCredentialStamp() else {
             bind(nil); return
@@ -319,7 +283,7 @@ final class TeamMode: ObservableObject {
         } catch {
             personal()
             status = "钥匙串不可用 · 可选择临时登录"
-            if interactive { alert("右键额度岛，选择「临时登录团队」即可不使用钥匙串。") }
+            if interactive { alert("展开额度岛并点击模式按钮，选择「临时登录团队」即可不使用钥匙串。") }
         }
     }
 
@@ -332,7 +296,6 @@ final class TeamMode: ObservableObject {
     }
 
     func stop() {
-        if panel != nil { NSApp.abortModal() }
         temporary = false
         task?.cancel(); task = nil; report = nil; status = ""; level = 0; deadline = nil
     }
@@ -344,7 +307,7 @@ final class TeamMode: ObservableObject {
         box.runModal()
     }
 
-    func toggle(_ store: QuotaStore, temporaryLogin: Bool = false) {
+    func toggle(_ store: QuotaStore, temporaryLogin: Bool = false, project: String = "", key: String = "", email: String = "", password: String = "") {
         if task != nil { return }
         guard let first = store.snapshot?.secondary, first.durationMinutes == 10080, first.resetsAt > Date()
         else { alert("请先连接 Codex 并等待周额度返回"); return }
@@ -352,50 +315,15 @@ final class TeamMode: ObservableObject {
         else { alert("尚未确认 GPT 账号，团队同步已暂停"); return }
         let epoch = revision
         if remembered && !temporaryLogin { resume(store); return }
-        var saved = TeamPreset.load()
-        let fields: [NSTextField] = [NSTextField(), NSTextField(), NSTextField(), NSSecureTextField()]
-        for (field,title) in zip(fields,["Supabase 项目 ID（20 位）","sb_publishable_…","团队邮箱","团队密码（请勿使用 GPT 密码）"]) {
-            field.placeholderString = title
-            field.widthAnchor.constraint(equalToConstant: 336).isActive = true
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        while true {
-            let box = NSAlert()
-            box.messageText = saved == nil ? "团队登录 · 自定义项目" : "Quota-Team · 团队登录"
-            box.informativeText = (saved.map { $0.project + "\n" } ?? "") +
-                "登录后同步本机 Token 数、周用量和重置时间。团队成员可查看彼此邮箱和汇总用量。" +
-                (temporaryLogin ? "本次不使用钥匙串，切换模式或退出后需重新登录。" : "钥匙串将记住登录。")
-            let visible = saved == nil ? fields : Array(fields.suffix(2))
-            let stack = NSStackView(views: visible)
-            stack.orientation = .vertical
-            stack.frame = NSRect(x:0,y:0,width:340,height:CGFloat(visible.count*32))
-            box.accessoryView = stack
-            box.addButton(withTitle:"登录并开启同步")
-            box.addButton(withTitle:"取消")
-            if saved != nil { box.addButton(withTitle:"高级设置 · 其他项目") }
-            box.window.level = .popUpMenu
-            box.window.initialFirstResponder = visible.first
-            let response = box.runModal()
-            if response == .alertThirdButtonReturn {
-                saved = nil
-                fields[3].stringValue = ""
-                visible.forEach { $0.removeFromSuperview() }
-                continue
-            }
-            guard response == .alertFirstButtonReturn else { return }
-            break
-        }
-        let project = saved?.project ?? fields[0].stringValue
-        let key = saved?.key ?? fields[1].stringValue
         guard project.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil,
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
-              !fields[2].stringValue.isEmpty, !fields[3].stringValue.isEmpty
+              !email.isEmpty, !password.isEmpty
         else { alert("请检查团队登录信息"); return }
         guard revision == epoch, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
         else { alert("账号已变化，请重新登录"); return }
         if temporaryLogin { personal() }
         start(store,client:TeamClient(project,key,"",bound,temporary:temporaryLogin),
-              credentials:["email":fields[2].stringValue,"password":fields[3].stringValue])
+              credentials:["email":email,"password":password])
     }
 
     private func start(_ store: QuotaStore, client: TeamClient, credentials: [String:String]?) {
@@ -433,7 +361,7 @@ final class TeamMode: ObservableObject {
                             alert("登录已失效或密码错误，请重新登录"); return
                         }
                         if case TeamError.storage = error {
-                            personal(); alert("无法保存登录。可右键选择「临时登录团队」"); return
+                            personal(); alert("无法保存登录。可在模式面板选择「临时登录团队」"); return
                         }
                         if login != nil { personal(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
                         report = nil; status = "同步失败 · 自动重试或退出后重新登录"

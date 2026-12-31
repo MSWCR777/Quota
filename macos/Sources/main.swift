@@ -512,7 +512,6 @@ final class IslandPresentation: ObservableObject {
 
 struct IslandRootView: View {
     @ObservedObject var team: TeamMode
-    @AppStorage("quotaMotion") private var motion = false
     @ObservedObject var store: QuotaStore
     @ObservedObject var presentation: IslandPresentation
     let toggle: () -> Void
@@ -539,23 +538,7 @@ struct IslandRootView: View {
                 )
             }
         }
-        .contextMenu {
-            Picker("使用模式", selection: Binding(get: { team.active }, set: { enabled in
-                if enabled { team.toggle(store) } else { team.personal() }
-            })) {
-                Text("个人模式").tag(false)
-                Text("团队模式").tag(true)
-            }.pickerStyle(.inline)
-            if !team.status.isEmpty { Text(team.status) }
-            if team.active, team.report?.members != nil {
-                Button("查看三人用量") { team.showMembers() }
-            }
-            if !team.active { Button("临时登录团队（不用钥匙串）") { team.toggle(store, temporaryLogin:true) } }
-            if team.temporary { Button("结束临时登录") { team.personal() } }
-            else if team.remembered { Button("退出团队账号") { team.logout() } }
-            Divider()
-            Button(motion ? "关闭动态效果" : "开启动效") { motion.toggle() }
-        }
+
     }
 }
 
@@ -743,7 +726,90 @@ struct TotalQuotaBar: View {
     }
 }
 
+struct ModePage: View {
+    @ObservedObject var team: TeamMode
+    @ObservedObject var store: QuotaStore
+    @AppStorage("quotaMotion") private var motion = false
+    @State private var project = ""
+    @State private var key = ""
+    @State private var email = ""
+    @State private var password = ""
+    @State private var custom = false
+    @State private var temporary = false
+    @State private var joining = false
+    private static let preset = TeamPreset.load()
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Button("个人模式") {
+                    password = ""; joining = false; temporary = false; team.personal()
+                }.tint(team.active || joining ? .gray : .green)
+                Button("团队模式") {
+                    if !team.active {
+                        if team.remembered { team.toggle(store) }
+                        else { joining = true }
+                    }
+                }.tint(team.active || joining ? .green : .gray)
+                Spacer()
+                Toggle("动效", isOn: $motion).toggleStyle(.switch)
+            }
+            if team.active {
+                Text(team.status).lineLimit(1).minimumScaleFactor(0.7)
+                ScrollView {
+                    ForEach(Array((team.report?.members ?? []).enumerated()), id: \.offset) { _, m in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(m.label + (m.mine ? " · 我" : "")).bold().textSelection(.enabled)
+                            if let stamp = m.synced {
+                                Text("\(m.tokens.formatted()) Tokens · 估算剩余 \(weeklyShare(m.remaining)) · " +
+                                    DateFormatter.localizedString(from: Date(timeIntervalSince1970:stamp),dateStyle:.short,timeStyle:.short))
+                                    .font(.system(size:10)).foregroundStyle(.mint)
+                            } else { Text("本周尚未同步") }
+                        }.frame(maxWidth:.infinity, alignment:.leading).padding(7)
+                        .background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+                    }
+                }
+            } else if joining {
+                Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
+                if custom || Self.preset == nil {
+                    TextField("Supabase 项目 ID", text:$project)
+                    TextField("sb_publishable_…", text:$key)
+                }
+                TextField("团队邮箱", text:$email)
+                SecureField("团队密码（请勿使用 GPT 密码）", text:$password)
+                HStack {
+                    Toggle("临时登录（不用钥匙串）", isOn:$temporary).disabled(team.remembered)
+                    Spacer()
+                    if Self.preset != nil {
+                        Button(custom ? "默认项目" : "其他项目") { custom.toggle(); password = "" }
+                    }
+                }
+                Button(temporary ? "登录并同步 · 退出后失效" : "登录并同步 · 钥匙串记住登录") {
+                    let saved = custom ? nil : Self.preset
+                    team.toggle(store, temporaryLogin:temporary, project:saved?.project ?? project,
+                        key:saved?.key ?? key, email:email.trimmingCharacters(in:.whitespacesAndNewlines), password:password)
+                    password = ""
+                }.disabled(email.isEmpty || password.isEmpty)
+            } else {
+                Spacer()
+                Text(team.status.isEmpty ? "个人模式 · 显示官方总额度" : team.status).font(.headline)
+                Text("团队模式下每人最多分配周总额的 33.33%，可查看三人的估算余量和同步时间。").foregroundStyle(.secondary)
+                Button("临时登录团队（不用钥匙串）") { temporary = true; joining = true }
+                Spacer()
+            }
+            if !joining || team.active {
+                if team.temporary { Button("结束临时登录") { team.personal() } }
+                else if team.remembered { Button("退出团队账号") { team.logout() } }
+            }
+        }.buttonStyle(.bordered).controlSize(.small).font(.system(size:12))
+        .environment(\.colorScheme,.dark).padding(.horizontal,24)
+        .frame(height:264,alignment:.top)
+        .onChange(of:team.active) { active in if active { joining = false } }
+    }
+}
+
 struct ExpandedIslandView: View {
+    @State private var modes = false
     @ObservedObject var team: TeamMode
     @ObservedObject var store: QuotaStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -767,6 +833,8 @@ struct ExpandedIslandView: View {
                             .foregroundStyle(.white.opacity(0.43))
                     }
                     Spacer()
+                    Button(modes ? "返回额度" : (team.active ? "团队模式" : "个人模式")) { modes.toggle() }
+                        .buttonStyle(.bordered).controlSize(.small).tint(.mint)
                     Button(action: { store.refresh() }) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11, weight: .semibold))
@@ -789,6 +857,9 @@ struct ExpandedIslandView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 16)
 
+                if modes {
+                    ModePage(team:team, store:store).id(store.snapshot?.scope)
+                } else {
                 if let snapshot = store.snapshot {
                     VStack(spacing: 12) {
                         if let primary = snapshot.primary {
@@ -855,6 +926,7 @@ struct ExpandedIslandView: View {
                     }
                     .padding(.horizontal, 24)
                     .padding(.bottom, 14)
+                }
                 }
             }
             .opacity(reduceMotion || appeared ? 1 : 0)

@@ -38,11 +38,18 @@ from team import Team
 from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton
 def inspect_login(dialog):
     assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 2
-    next(b for b in dialog.findChildren(QPushButton) if b.isCheckable()).click()
+    next(b for b in dialog.findChildren(QPushButton) if '其他项目' in b.text()).click()
     assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 4
     return 0
-with patch('main.preset',return_value=('a'*20,'sb_publishable_test')), patch.object(QDialog,'exec',inspect_login):
-    island.team_menu()
+with patch('main.preset',return_value=('a'*20,'sb_publishable_test')):
+    island.modes()
+    next(b for b in island.page.findChildren(QPushButton) if b.text() == '团队模式').click()
+    inspect_login(island.page)
+    password = island.page.findChildren(QLineEdit)[-1]
+    password.setText('synthetic')
+    island.bind_scope('new')
+    assert island.page is None and not password.text()
+    island.bind_scope(None)
 assert island.team is None
 island.team = Team("a"*20, "sb_publishable_test")
 island.team.deadline = int(island.week()["reset"])

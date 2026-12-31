@@ -342,6 +342,8 @@ class Island(QWidget):
         menu = QMenu()
         menu.addAction('刷新额度', self.refresh)
         motion = menu.addAction('动态效果')
+        self.page = None
+        self.motion_action = motion
         motion.setCheckable(True)
         motion.setChecked(self.motion)
         motion.toggled.connect(self.set_motion)
@@ -380,6 +382,7 @@ class Island(QWidget):
         if self.scope == scope:
             return
         self.end_team()
+        self.close_modes()
         self.scope_epoch += 1
         self.scope = scope
         known = bool(scope and self.settings.value('teamRemembered/'+scope,False,type=bool))
@@ -393,6 +396,7 @@ class Island(QWidget):
         if not self.demo and self.scope:
             self.settings.setValue('teamActive/'+self.scope, False)
         self.end_team()
+        if self.page is not None: self.modes()
 
     def sign_out(self):
         if not self.scope:
@@ -405,6 +409,81 @@ class Island(QWidget):
             return
         if not self.demo: self.settings.setValue('teamRemembered/'+self.scope, False)
         self.logout_action.setVisible(False)
+
+        self.refresh_modes()
+
+    def close_modes(self):
+        if self.page is not None:
+            for field in self.page.findChildren(QLineEdit):
+                field.clear()
+            self.page.hide()
+            self.page.deleteLater()
+            self.page = None
+        self.update()
+
+    def modes(self, login=False):
+        self.close_modes()
+        page = self.page = QWidget(self)
+        page.setGeometry(20, 60, 310, 274)
+        page.setStyleSheet("""
+            QLabel {color:#cddbd5;font-size:12px}
+            QPushButton,QLineEdit {background:#25332f;color:white;border:1px solid #35453f;
+                border-radius:7px;padding:4px;font-size:12px}
+            QPushButton:hover,QPushButton:checked {background:#25604c}
+            QLineEdit:focus {border-color:#67dcb2}
+        """)
+        form = QVBoxLayout(page)
+        form.setContentsMargins(0,0,0,0)
+        form.setSpacing(5)
+        row = QHBoxLayout()
+        form.addLayout(row)
+        def action(title, callback, checked):
+            button = QPushButton(title)
+            button.setCheckable(True)
+            button.setChecked(checked)
+            if title != "动效": button.setEnabled(not checked)
+            button.clicked.connect(lambda: callback())
+            row.addWidget(button)
+        active = bool(self.team or self.restore_pending or login)
+        action('个人模式', self.select_personal, not active)
+        action('团队模式', self.team_menu, active)
+        action('动效', self.motion_action.toggle, self.motion)
+        if login:
+            self.login_form(form, page)
+        elif self.team or self.restore_pending:
+            status = QLabel(self.team_info.text())
+            status.setTextFormat(Qt.PlainText)
+            status.setWordWrap(True)
+            form.addWidget(status)
+            for m in self.members:
+                label = QLabel(m['label'] + (' · 我' if m['mine'] else ''))
+                label.setTextFormat(Qt.PlainText)
+                label.setWordWrap(True)
+                label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                form.addWidget(label)
+                detail = '本周尚未同步'
+                if m['synced']:
+                    stamp = time.strftime('%m-%d %H:%M', time.localtime(m['synced']))
+                    detail = f"{m['tokens']:,} Tokens · 估算剩余 {weekly_share(m['remaining'])} · {stamp}"
+                info = QLabel(detail)
+                info.setStyleSheet('font-size:11px;color:#84e6bf')
+                form.addWidget(info)
+        else:
+            form.addStretch()
+            note = QLabel('个人模式 · 显示官方总额度\n\n团队模式下每人最多分配周总额的 33.33%，可查看三人的估算余量和同步时间。')
+            note.setWordWrap(True)
+            form.addWidget(note)
+        form.addStretch()
+        if not login and self.logout_action.isVisible():
+            logout = QPushButton('退出团队账号')
+            logout.clicked.connect(self.sign_out)
+            form.addWidget(logout)
+        page.show()
+        self.update()
+
+    def refresh_modes(self):
+        if self.page is not None and not self.page.findChildren(QLineEdit):
+            self.modes()
 
     def show_members(self):
         dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
@@ -480,17 +559,25 @@ class Island(QWidget):
         if not self.demo and not self.scope:
             self.tray.showMessage('个人模式', '尚未确认 GPT 账号，团队同步已暂停')
             return
-        epoch = self.scope_epoch
         if not self.week():
             self.tray.showMessage('团队模式', '请先连接 Codex 并等待周额度返回')
             return
         if not self.demo and self.logout_action.isVisible() and self.restore_team():
+            self.refresh_modes()
             return
+        if not self.expanded:
+            self.expanded = True
+            self.setFixedSize(350,350)
+            self.keep_visible()
+        self.show()
+        self.modes(login=True)
+
+    def login_form(self, form, page):
+        epoch = self.scope_epoch
         saved = preset()
-        dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
-        dialog.setWindowTitle('Quota · 团队登录')
-        form = QVBoxLayout(dialog)
-        form.addWidget(QLabel('登录后同步本机 Token 数、周用量和重置时间。\n团队成员可查看彼此邮箱和汇总用量。系统将记住登录。'))
+        note = QLabel('同步本机 Token 数、周用量和重置时间。成员可互看邮箱及汇总用量。系统将记住登录。')
+        note.setWordWrap(True)
+        form.addWidget(note)
         fields = []
         for title in ('Supabase 项目 ID（20 位）', 'sb_publishable_…', '团队邮箱', '团队密码（请勿使用 GPT 密码）'):
             field = QLineEdit()
@@ -499,7 +586,7 @@ class Island(QWidget):
         fields[-1].setEchoMode(QLineEdit.Password)
         advanced = QPushButton('高级设置 · 其他项目')
         if saved:
-            form.addWidget(QLabel('Quota-Team · ' + saved[0]))
+            advanced.toggled.connect(lambda: fields[-1].clear())
             advanced.setCheckable(True)
             form.addWidget(advanced)
         for field in fields[:2]:
@@ -510,12 +597,15 @@ class Island(QWidget):
         for field in fields[2:]:
             form.addWidget(field)
         button = QPushButton('登录并开启同步')
-        button.setDefault(True)
-        button.clicked.connect(dialog.accept)
         form.addWidget(button)
-        fields[2 if saved else 0].setFocus()
-        if not dialog.exec():
-            return
+        def submit():
+            if self.page is not page or self.team:
+                return
+            self.submit_login(epoch, fields, saved, advanced)
+        button.clicked.connect(submit)
+        fields[-1].returnPressed.connect(submit)
+
+    def submit_login(self, epoch, fields, saved, advanced):
         if epoch != self.scope_epoch or not self.week() or (not self.demo and self.snapshot.get('stamp') != credential_stamp()):
             self.tray.showMessage('团队模式', '账号已变化，请重新登录')
             return
@@ -530,6 +620,7 @@ class Island(QWidget):
             self.tray.showMessage('团队模式', '请检查项目 ID、公开密钥和登录信息')
             return
         self.begin_team((email.strip(), password))
+        self.modes()
 
     def week(self):
         return next((w for w in (self.snapshot or {}).get('windows', [])
@@ -548,6 +639,7 @@ class Island(QWidget):
         self.personal_action.setChecked(True)
         self.team_info.setVisible(False)
         self.team_level = 0
+        self.refresh_modes()
         self.update()
 
     def sync_team(self, login=None):
@@ -572,6 +664,7 @@ class Island(QWidget):
                 remaining = float(data['remaining'])
                 level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
                 self.team_info.setText(f"{data['name']} · 估算剩余 {weekly_share(remaining)} · {data['tokens']} tokens")
+                self.refresh_modes()
                 if level > self.team_level:
                     self.tray.showMessage('团队周额度提醒', f'个人份额预计剩余 {weekly_share(remaining)}，仅提醒')
                 self.team_level = level
@@ -590,6 +683,7 @@ class Island(QWidget):
                     self.tray.showMessage('登录失败', '请检查团队配置、成员权限、网络及周重置时间')
                     return
                 self.team_info.setText('同步失败 · 自动重试或退出后重新登录')
+                self.refresh_modes()
             self.update()
         if not week or (not login and time.monotonic() < self.team_next):
             return
@@ -842,6 +936,14 @@ class Island(QWidget):
                 p.setPen(QColor('#f2f6f3'))
                 p.setFont(ui_font(12, QFont.Weight.DemiBold))
                 p.drawText(QRectF(cx-14,14,28,28),Qt.AlignmentFlag.AlignCenter,glyph)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(65,145,111,95))
+            p.drawRoundedRect(QRectF(159,14,92,28),12,12)
+            mode = '团队模式' if self.team or self.restore_pending else '个人模式'
+            text(175,33,'返回额度' if self.page is not None else mode,10,'#a9f2d3')
+            if self.page is not None:
+                p.end()
+                return
             for i,win in enumerate(windows[:2]):
                 y=92+i*88
                 text(24,y,'我的周份额（估算）' if win.get('estimate') else self.label(win),12,'#f5f7f5',QFont.Weight.Medium)
@@ -930,6 +1032,11 @@ class Island(QWidget):
         if self.dragged or event.button()!=Qt.MouseButton.LeftButton:
             return
         x,y=event.position().x(),event.position().y()
+        if self.expanded and 14<=y<=42 and 159<=x<=251:
+            self.close_modes() if self.page is not None else self.modes()
+            return
+        if self.page is not None and y>=52:
+            return
         if self.expanded and y>320:
             self.quit() if x>270 else self.refresh()
         elif self.expanded and 257<y<292 and x>215 and (self.snapshot or {}).get('credit_items'):
@@ -938,6 +1045,7 @@ class Island(QWidget):
             self.refresh()
         elif not self.expanded or (self.expanded and y<52 and x>298):
             center=self.x()+self.width()//2
+            self.close_modes()
             self.expanded=not self.expanded
             self.setFixedSize(350,350) if self.expanded else self.setFixedSize(240,40)
             self.place(QPoint(center-self.width()//2,self.y()))
