@@ -772,29 +772,10 @@ struct ModePage: View {
     @State private var password = ""
     @State private var custom = false
     @State private var temporary = false
-    @State private var joining = false
     private static let preset = TeamPreset.load()
 
     var body: some View {
         VStack(spacing: 8) {
-            HStack {
-                Text("个人").foregroundStyle(team.active || joining ? .secondary : .primary)
-                Toggle("团队模式", isOn: Binding(
-                    get: { team.active || joining },
-                    set: { enabled in
-                        if enabled {
-                            if team.remembered { team.toggle(store) }
-                            else { joining = true }
-                        } else {
-                            password = ""; joining = false; temporary = false
-                            team.personal()
-                        }
-                    }
-                )).labelsHidden().toggleStyle(.switch).tint(.mint).controlSize(.regular)
-                Text("团队").foregroundStyle(team.active || joining ? .primary : .secondary)
-                Spacer()
-                Toggle("动效", isOn: $motion).toggleStyle(.switch)
-            }
             if team.active {
                 Text(team.status).lineLimit(1).minimumScaleFactor(0.7)
                 if let members = team.report?.members, !members.isEmpty {
@@ -808,7 +789,7 @@ struct ModePage: View {
                         }
                     }
                 } else { Spacer() }
-            } else if joining {
+            } else {
                 Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
                 if custom || Self.preset == nil {
                     TextField("Supabase 项目 ID", text:$project)
@@ -825,30 +806,27 @@ struct ModePage: View {
                 }
                 Button(temporary ? "登录并同步 · 退出后失效" : "登录并同步 · 钥匙串记住登录") {
                     let saved = custom ? nil : Self.preset
-                    team.toggle(store, temporaryLogin:temporary, project:saved?.project ?? project,
+                    team.toggle(store, temporaryLogin:temporary || team.remembered, project:saved?.project ?? project,
                         key:saved?.key ?? key, email:email.trimmingCharacters(in:.whitespacesAndNewlines), password:password)
                     password = ""
                 }.disabled(email.isEmpty || password.isEmpty)
-            } else {
-                Spacer()
-                Text(team.status.isEmpty ? "个人模式 · 显示官方总额度" : team.status).font(.headline)
-                Text("团队模式下每人最多分配周总额的 33.33%，可查看三人的估算余量和同步时间。").foregroundStyle(.secondary)
-                Button("临时登录团队（不用钥匙串）") { temporary = true; joining = true }
-                Spacer()
             }
-            if !joining || team.active {
+            HStack {
+                Toggle("动效", isOn:$motion).toggleStyle(.switch)
+                Spacer()
                 if team.temporary { Button("结束临时登录") { team.personal() } }
                 else if team.remembered { Button("退出团队账号") { team.logout() } }
             }
         }.buttonStyle(.bordered).controlSize(.small).font(.system(size:12))
         .environment(\.colorScheme,.dark).padding(.horizontal,24)
         .frame(height:264,alignment:.top)
-        .onChange(of:team.active) { active in if active { joining = false } }
+        .onAppear { temporary = team.remembered && !team.active }
     }
 }
 
 struct ExpandedIslandView: View {
-    @State private var modes = false
+    @State private var joining = false
+    @AppStorage("quotaMotion") private var motion = false
     @ObservedObject var team: TeamMode
     @ObservedObject var store: QuotaStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -872,8 +850,22 @@ struct ExpandedIslandView: View {
                             .foregroundStyle(.white.opacity(0.43))
                     }
                     Spacer()
-                    Button(modes ? "返回额度" : (team.active ? "团队模式" : "个人模式")) { modes.toggle() }
-                        .buttonStyle(.bordered).controlSize(.small).tint(.mint)
+                    HStack(spacing:5) {
+                        Text("个人").opacity(team.active || joining ? 0.55 : 1)
+                        Toggle("团队模式", isOn: Binding(
+                            get: { team.active || joining },
+                            set: { enabled in
+                                if enabled {
+                                    if team.remembered { team.toggle(store) }
+                                    joining = !team.active
+                                } else {
+                                    joining = false
+                                    team.personal()
+                                }
+                            }
+                        )).labelsHidden().toggleStyle(.switch).tint(.mint)
+                        Text("团队").opacity(team.active || joining ? 1 : 0.55)
+                    }.font(.system(size:12,weight:.medium)).fixedSize()
                     Button(action: { store.refresh() }) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11, weight: .semibold))
@@ -896,7 +888,7 @@ struct ExpandedIslandView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 16)
 
-                if modes {
+                if team.active || joining {
                     ModePage(team:team, store:store).id(store.snapshot?.scope)
                 } else {
                 if let snapshot = store.snapshot {
@@ -958,6 +950,7 @@ struct ExpandedIslandView: View {
                                 .foregroundStyle(.white.opacity(0.42))
                         }
                         Spacer()
+                        Toggle("动效", isOn:$motion).toggleStyle(.switch).controlSize(.mini).font(.system(size:10))
                         Button("退出") { NSApplication.shared.terminate(nil) }
                             .buttonStyle(.plain)
                             .font(.system(size: 10, weight: .medium, design: .rounded))
@@ -981,6 +974,8 @@ struct ExpandedIslandView: View {
                     }
             }
         }
+        .onChange(of:store.snapshot?.scope) { _ in joining = false }
+        .onChange(of:team.active) { active in if active { joining = false } }
         // Give controls first priority. The rest of the expanded panel, including
         // labels, progress bars and padding, shares the compact panel drag logic.
         .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))

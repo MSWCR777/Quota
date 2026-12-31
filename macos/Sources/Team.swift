@@ -314,7 +314,7 @@ final class TeamMode: ObservableObject {
         guard let bound, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
         else { alert("尚未确认 GPT 账号，团队同步已暂停"); return }
         let epoch = revision
-        if remembered && !temporaryLogin { resume(store); return }
+        if remembered && !temporaryLogin { resume(store, interactive:false); return }
         guard project.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil,
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
               !email.isEmpty, !password.isEmpty
@@ -361,7 +361,7 @@ final class TeamMode: ObservableObject {
                             alert("登录已失效或密码错误，请重新登录"); return
                         }
                         if case TeamError.storage = error {
-                            personal(); alert("无法保存登录。可在模式面板选择「临时登录团队」"); return
+                            personal(); alert("无法保存登录。可切到团队并勾选临时登录"); return
                         }
                         if login != nil { personal(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
                         report = nil; status = "同步失败 · 自动重试或退出后重新登录"

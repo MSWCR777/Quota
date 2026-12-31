@@ -43,13 +43,13 @@ def inspect_login(dialog):
     return 0
 with patch('main.preset',return_value=('a'*20,'sb_publishable_test')):
     island.modes()
-    assert not island.page.findChild(ModeSwitch).isChecked()
-    island.page.findChild(ModeSwitch).click()
-    assert island.page.findChild(ModeSwitch).isChecked()
+    assert island.page is None and not island.mode_switch.isChecked()
+    island.mode_switch.click()
+    assert island.page is not None and island.mode_switch.isChecked()
     app.processEvents()
-    island.page.findChild(ModeSwitch).click()
-    assert not island.page.findChild(ModeSwitch).isChecked()
-    island.page.findChild(ModeSwitch).click()
+    island.mode_switch.click()
+    assert island.page is None and not island.mode_switch.isChecked()
+    island.mode_switch.click()
     inspect_login(island.page)
     password = island.page.findChildren(QLineEdit)[-1]
     password.setText('synthetic')
@@ -63,6 +63,13 @@ island.members = [dict(label=f'user{i}@example.com', mine=i==0, tokens=12345,
 island.logout_action.setVisible(True)
 island.modes()
 app.processEvents()
+from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt, QPoint
+QTest.mouseClick(island, Qt.LeftButton, pos=QPoint(316,28))
+assert not island.expanded and island.page is None and island.mode_switch.isHidden()
+QTest.mouseClick(island, Qt.LeftButton, pos=QPoint(60,20))
+app.processEvents()
+assert island.expanded and island.mode_switch.isChecked() and island.page is not None
 bars = island.page.findChildren(QProgressBar)
 assert [b.value() for b in bars] == [10000,2500,0]
 assert all(b.isVisible() and b.width()>200 for b in bars)

@@ -373,6 +373,11 @@ class Island(QWidget):
         menu.addAction('刷新额度', self.refresh)
         motion = menu.addAction('动态效果')
         self.page = None
+        self.mode_switch = ModeSwitch(False)
+        self.mode_switch.setParent(self)
+        self.mode_switch.move(175,16)
+        self.mode_switch.hide()
+        self.mode_switch.clicked.connect(self.change_mode)
         self.motion_action = motion
         motion.setCheckable(True)
         motion.setChecked(self.motion)
@@ -420,13 +425,23 @@ class Island(QWidget):
         self.logout_action.setVisible(known)
         self.personal_action.setChecked(not self.restore_pending)
         self.team_action.setChecked(self.restore_pending)
+        self.modes()
+
+    def change_mode(self, enabled):
+        if enabled:
+            self.team_menu()
+        else:
+            self.select_personal()
+        self.mode_switch.setChecked(self.page is not None)
+        if self.mode_switch.isChecked() == enabled:
+            self.mode_switch.slide.start()
 
     def select_personal(self):
         self.restore_pending = False
         if not self.demo and self.scope:
             self.settings.setValue('teamActive/'+self.scope, False)
         self.end_team()
-        if self.page is not None: self.modes()
+        self.close_modes()
 
     def sign_out(self):
         if not self.scope:
@@ -443,6 +458,7 @@ class Island(QWidget):
         self.refresh_modes()
 
     def close_modes(self):
+        self.mode_switch.setChecked(False)
         if self.page is not None:
             for field in self.page.findChildren(QLineEdit):
                 field.clear()
@@ -453,6 +469,10 @@ class Island(QWidget):
 
     def modes(self, login=False):
         self.close_modes()
+        self.mode_switch.setVisible(self.expanded)
+        if not self.expanded or not (login or self.team or self.restore_pending):
+            return
+        self.mode_switch.setChecked(True)
         page = self.page = QWidget(self)
         page.setGeometry(20, 60, 310, 274)
         page.setStyleSheet("""
@@ -467,23 +487,7 @@ class Island(QWidget):
         form.setSpacing(5)
         row = QHBoxLayout()
         form.addLayout(row)
-        active = bool(self.team or self.restore_pending or login)
-        row.addWidget(QLabel('个人'))
-        switch = ModeSwitch(active)
-        def change_mode(enabled):
-            if enabled:
-                self.team_menu()
-            else:
-                self.select_personal()
-            if self.page is page:
-                switch.setChecked(active)
-            elif self.page is not None:
-                replacement = self.page.findChild(ModeSwitch)
-                if replacement and replacement.isChecked() == enabled:
-                    replacement.slide.start()
-        switch.clicked.connect(change_mode)
-        row.addWidget(switch)
-        row.addWidget(QLabel('团队'))
+        row.addWidget(QLabel('团队登录' if login else '团队用量'))
         row.addStretch()
         motion = QPushButton('动效')
         motion.setCheckable(True)
@@ -536,11 +540,6 @@ class Island(QWidget):
                 info.setStyleSheet('font-size:10px;color:#bbc9c5')
                 box.addWidget(info)
                 form.addWidget(card)
-        else:
-            form.addStretch()
-            note = QLabel('个人模式 · 显示官方总额度\n\n团队模式下每人最多分配周总额的 33.33%，可查看三人的估算余量和同步时间。')
-            note.setWordWrap(True)
-            form.addWidget(note)
         form.addStretch()
         if not login and self.logout_action.isVisible():
             logout = QPushButton('退出团队账号')
@@ -614,6 +613,7 @@ class Island(QWidget):
         self.team.stamp = self.snapshot.get('stamp')
         self.team.save_refresh = self.persist_team
         self.sync_team(login)
+        self.refresh_modes()
 
     def persist_team(self, team):
         with self.session_lock:
@@ -1004,11 +1004,8 @@ class Island(QWidget):
                 p.setPen(QColor('#f2f6f3'))
                 p.setFont(ui_font(12, QFont.Weight.DemiBold))
                 p.drawText(QRectF(cx-14,14,28,28),Qt.AlignmentFlag.AlignCenter,glyph)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(65,145,111,95))
-            p.drawRoundedRect(QRectF(159,14,92,28),12,12)
-            mode = '团队模式' if self.team or self.restore_pending else '个人模式'
-            text(175,33,'返回额度' if self.page is not None else mode,10,'#a9f2d3')
+            text(141,33,'个人',10,'#ffffff' if self.page is None else '#95a49e')
+            text(223,33,'团队',10,'#a9f2d3' if self.page is not None else '#95a49e')
             if self.page is not None:
                 p.end()
                 return
@@ -1040,6 +1037,7 @@ class Island(QWidget):
                 status = f'实时连接 · 更新于 {updated}'
             text(24,311,status,8,'#8a958e')
             text(24,334,'刷新',9,'#a0aaa3')
+            text(137,334,'动效 · 开' if self.motion else '动效 · 关',9,'#a0aaa3')
             text(295,334,'退出',9,'#a0aaa3')
         p.end()
 
@@ -1100,22 +1098,25 @@ class Island(QWidget):
         if self.dragged or event.button()!=Qt.MouseButton.LeftButton:
             return
         x,y=event.position().x(),event.position().y()
-        if self.expanded and 14<=y<=42 and 159<=x<=251:
-            self.close_modes() if self.page is not None else self.modes()
+        if self.expanded and 14<=y<=42 and 138<=x<=256:
+            if (x>196) != self.mode_switch.isChecked():
+                self.mode_switch.click()
             return
         if self.page is not None and y>=52:
             return
         if self.expanded and y>320:
-            self.quit() if x>270 else self.refresh()
+            if 125 <= x <= 220: self.motion_action.toggle()
+            elif x>270: self.quit()
+            else: self.refresh()
         elif self.expanded and 257<y<292 and x>215 and (self.snapshot or {}).get('credit_items'):
             self.reset_credit()
         elif self.expanded and y<52 and 258<x<296:
             self.refresh()
         elif not self.expanded or (self.expanded and y<52 and x>298):
             center=self.x()+self.width()//2
-            self.close_modes()
             self.expanded=not self.expanded
             self.setFixedSize(350,350) if self.expanded else self.setFixedSize(240,40)
+            self.modes()
             self.place(QPoint(center-self.width()//2,self.y()))
 
     def reset_credit(self):
