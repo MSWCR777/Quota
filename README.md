@@ -36,6 +36,10 @@ A tiny floating nook for your Codex quota. macOS + Windows.
 
 Windows 初版为预览版。CI 在两个系统构建并上传产物；构建成功不等同于真实账号、DPI 和多屏测试通过。
 
+## 可选团队模式
+
+默认个人使用，无需注册或配置云服务。三人周份额估算与提醒可从 Windows 托盘或 macOS 额度岛右键菜单单独开启。详见[配置、隐私与限制](team/README.md)。
+
 ## 快速开始
 
 先安装并登录 Codex。额度来自本地 `codex app-server`，无需另外提供 API Key。

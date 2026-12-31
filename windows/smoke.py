@@ -33,6 +33,14 @@ with patch('main.time.time', return_value=104):
     expanded_b = island.grab().toImage()
 assert expanded_a != expanded_b, 'animated expanded background did not change'
 assert island.snapshot['windows'][0]['remaining']==80
+assert island.team is None and not island.team_info.isVisible()
+from team import Team
+island.team = Team("a"*20, "sb_publishable_test")
+island.team.deadline = int(island.week()["reset"])
+island.team_result = 12.0
+assert not island.grab().isNull()
+island.end_team()
+assert island.team is None and island.week()["remaining"] == 97
 island.tray.hide()
 island.close()
 print('PASS: process recognition plus animated compact and expanded rendering, demo only')

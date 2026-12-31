@@ -468,6 +468,7 @@ final class IslandPresentation: ObservableObject {
 }
 
 struct IslandRootView: View {
+    @ObservedObject var team: TeamMode
     @AppStorage("quotaMotion") private var motion = false
     @ObservedObject var store: QuotaStore
     @ObservedObject var presentation: IslandPresentation
@@ -479,6 +480,7 @@ struct IslandRootView: View {
         Group {
             if presentation.expanded {
                 ExpandedIslandView(
+                    team: team,
                     store: store,
                     toggle: toggle,
                     dragChanged: dragChanged,
@@ -486,6 +488,7 @@ struct IslandRootView: View {
                 )
             } else {
                 CompactIslandView(
+                    team: team,
                     store: store,
                     toggle: toggle,
                     dragChanged: dragChanged,
@@ -494,12 +497,17 @@ struct IslandRootView: View {
             }
         }
         .contextMenu {
+            if !team.status.isEmpty { Text(team.status) }
+            Button(team.status.isEmpty ? "团队模式…（可选）" : "退出团队 · 恢复个人模式") {
+                team.toggle(store)
+            }
             Button(motion ? "关闭动态效果" : "开启动效") { motion.toggle() }
         }
     }
 }
 
 struct CompactIslandView: View {
+    @ObservedObject var team: TeamMode
     @ObservedObject var store: QuotaStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
@@ -515,7 +523,7 @@ struct CompactIslandView: View {
                 CompactQuotaMetric(window: primary)
                 Rectangle().fill(.white.opacity(0.16)).frame(width: 0.5, height: 20)
                 if let weekly = store.snapshot?.secondary {
-                    CompactQuotaMetric(window: weekly)
+                    CompactQuotaMetric(window: team.estimate(weekly) ?? weekly, estimated: team.estimate(weekly) != nil)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
@@ -582,10 +590,11 @@ struct GPTLogo: View {
 
 struct CompactQuotaMetric: View {
     let window: QuotaWindow
+    var estimated = false
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(windowLabel(window.durationMinutes))
+                Text(estimated ? "周估" : windowLabel(window.durationMinutes))
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.white.opacity(0.60))
                 Spacer(minLength: 1)
@@ -682,6 +691,7 @@ struct TotalQuotaBar: View {
 }
 
 struct ExpandedIslandView: View {
+    @ObservedObject var team: TeamMode
     @ObservedObject var store: QuotaStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
@@ -733,7 +743,7 @@ struct ExpandedIslandView: View {
                         }
                         if let secondary = snapshot.secondary {
                             Rectangle().fill(.white.opacity(0.12)).frame(height: 0.5)
-                            QuotaRow(title: windowName(secondary.durationMinutes), window: secondary, now: context.date)
+                            QuotaRow(title: team.estimate(secondary) == nil ? windowName(secondary.durationMinutes) : "个人周份额（估算）", window: team.estimate(secondary) ?? secondary, now: context.date)
                         }
                     }
                     .padding(.horizontal, 24)
@@ -1226,6 +1236,7 @@ final class IslandWindowController: NSObject {
         panel.animationBehavior = .none
 
         let root = IslandRootView(
+            team: TeamMode.shared,
             store: store,
             presentation: presentation,
             toggle: { [weak self] in self?.toggle() },
@@ -1397,6 +1408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let running = host != nil
         let visible = host.map(hasVisibleWindow) ?? false
         let action = syncState.update(running: running, stamp: currentCredentialStamp())
+        if case .reload = action { TeamMode.shared.stop() }
         switch action {
         case .start, .reload:
             store?.start()

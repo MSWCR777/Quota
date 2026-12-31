@@ -1,0 +1,45 @@
+from datetime import datetime, timezone, timedelta
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from team import Team
+
+
+class TeamTests(unittest.TestCase):
+    def test_reject_untrusted_host_and_secret(self):
+        for project, key in [('https://evil.invalid','sb_publishable_test'), ('a'*20,'sb_secret_test')]:
+            with self.assertRaises(ValueError):
+                Team(project, key)
+
+    def test_local_aggregation(self):
+        team = Team('a'*20, 'sb_publishable_test')
+        now = datetime.now(timezone.utc)
+        end = int(now.timestamp())+86400
+        def record(when):
+            return json.dumps(dict(type='event_msg',timestamp=when.isoformat(),
+                payload=dict(type='token_count',info=dict(last_token_usage=dict(total_tokens=41)))))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root/'2026/12/31/a.jsonl'
+            path.parent.mkdir(parents=True)
+            path.write_text(record(now-timedelta(hours=2))+'\n'+record(now)+'\n'+record(now))
+            team.scan(root,end)
+            team.scan(root,end)
+            self.assertEqual(sum(team.days.values()),41)
+            with path.open('a') as f:
+                f.write('\n')
+            team.scan(root,end)
+            self.assertEqual(sum(team.days.values()),82)
+            team.scan(root,end+604800)
+            self.assertEqual(sum(team.days.values()),0)
+
+    def test_upload_allowlist(self):
+        team = Team('a'*20, 'sb_publishable_test')
+        with patch.object(team,'post',return_value={'remaining':100}) as post, patch.object(team,'auth'), tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ',CODEX_HOME=tmp):
+            team.sync({'reset':datetime.now().timestamp()+86400,'remaining':88},('user','pass'))
+            for call in post.call_args_list:
+                self.assertEqual(set(call.args[1]), {'p_tokens','p_client','p_day','p_deadline','p_used'})

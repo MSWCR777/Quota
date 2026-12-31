@@ -1,0 +1,103 @@
+"""Optional Supabase client. No network or session reads until explicit sign-in."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import time
+import urllib.request
+import uuid
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class Team:
+    def __init__(self, project, key):
+        if not re.fullmatch('[a-z0-9]{20}', project) or not re.fullmatch('sb_publishable_[A-Za-z0-9_-]+', key):
+            raise ValueError('请输入项目 ID 和公开密钥')
+        self.url = 'https://' + project + '.supabase.co'
+        self.key = key
+        self.client = str(uuid.uuid4())
+        self.deadline = None
+        self.started = time.time()
+        self.offsets = {}
+        self.days = {}
+        self.access = self.refresh = ''
+        self.expires = 0
+        self.cancelled = False
+
+    def post(self, path, data):
+        if self.cancelled:
+            raise InterruptedError()
+        headers = {'Content-Type': 'application/json', 'apikey': self.key}
+        if path.startswith('/rest/'):
+            headers['Authorization'] = 'Bearer ' + self.access
+        req = urllib.request.Request(self.url + path, json.dumps(data).encode(), headers)
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as response:
+            return json.load(response)
+
+    def auth(self, email=None, password=None):
+        grant = 'password' if email else 'refresh_token'
+        body = dict(email=email, password=password) if email else dict(refresh_token=self.refresh)
+        result = self.post('/auth/v1/token?grant_type=' + grant, body)
+        self.access, self.refresh = result['access_token'], result['refresh_token']
+        self.expires = time.time() + result['expires_in'] - 90
+
+    def scan(self, root, deadline):
+        if self.deadline != deadline:
+            self.days.clear()
+            self.deadline = deadline
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.days.setdefault(today, 0)
+        for path in root.glob('*/*/*/*.jsonl'):
+            if self.cancelled:
+                raise InterruptedError()
+            if path.is_symlink() or not path.is_file():
+                continue
+            stat = path.stat()
+            offset = self.offsets.get(path, 0)
+            if stat.st_mtime < self.started or stat.st_size <= offset:
+                continue
+            with path.open('rb') as file:
+                file.seek(offset)
+                for line in file:
+                    if self.cancelled:
+                        raise InterruptedError()
+                    if not line.endswith(b'\n'):
+                        break
+                    self.offsets[path] = file.tell()
+                    if b'token_count' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                        p = event['payload']
+                        if event['type'] != 'event_msg' or p['type'] != 'token_count':
+                            continue
+                        stamp = datetime.fromisoformat(event['timestamp'].replace('Z','+00:00'))
+                        if not max(self.started, deadline-604800) <= stamp.timestamp() < deadline:
+                            continue
+                        count = int(p['info']['last_token_usage']['total_tokens'])
+                        day = stamp.astimezone(timezone.utc).date().isoformat()
+                        self.days[day] = self.days.get(day, 0) + max(0, count)
+                    except (ValueError, KeyError, TypeError):
+                        continue
+
+    def sync(self, week, login=None):
+        if login:
+            self.auth(*login)
+        elif self.expires <= time.time():
+            self.auth()
+        deadline = int(week['reset'])
+        def report(day, n):
+            return self.post('/rest/v1/rpc/quota_sync', dict(p_deadline=deadline,
+                p_used=100-week['remaining'], p_client=self.client, p_day=day, p_tokens=n))
+        if login:
+            report(datetime.now(timezone.utc).date().isoformat(), 0)
+            self.started = time.time()
+        self.scan(Path(os.getenv('CODEX_HOME', Path.home()/'.codex'))/'sessions', deadline)
+        for day, n in self.days.items():
+            result = report(day, n)
+        return result

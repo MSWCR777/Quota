@@ -15,7 +15,8 @@ from PySide6.QtCore import Qt, QSettings, QTimer, QRectF, QPoint, QPointF, QStan
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
-    QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
+    QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
+from team import Team
 from core import Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
 
 
@@ -343,6 +344,12 @@ class Island(QWidget):
         motion.setCheckable(True)
         motion.setChecked(self.motion)
         motion.toggled.connect(self.set_motion)
+        self.team_pool = ThreadPoolExecutor(max_workers=1)
+        self.team_action = menu.addAction('团队模式…（可选）', self.team_menu)
+        self.team_action.setEnabled(not demo)
+        self.team_info = menu.addAction('')
+        self.team_info.setEnabled(False)
+        self.end_team()
         menu.addAction('退出', self.quit)
         self.menu = menu
         self.tray.setContextMenu(menu)
@@ -352,6 +359,94 @@ class Island(QWidget):
                 {'remaining': 97, 'duration': 10080, 'reset': time.time()+580000}], 'credits': 0, 'plan': 'DEMO'}
             self.message = '示例数据'
             self.show()
+
+    def team_menu(self):
+        if self.team:
+            self.end_team()
+            return
+        if not self.week():
+            self.tray.showMessage('团队模式', '请先连接 Codex 并等待周额度返回')
+            return
+        dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
+        dialog.setWindowTitle('Quota · 可选团队模式')
+        form = QVBoxLayout(dialog)
+        form.addWidget(QLabel('仅在登录后读取本机 Codex 用量。\n向团队项目同步 Token 数、周用量和重置时间。\n仅估算和提醒，不限制官方账号。只使用可信项目。'))
+        fields = []
+        for title in ('Supabase 项目 ID（20 位）', 'sb_publishable_…', '团队邮箱', '团队密码（请勿使用 GPT 密码）'):
+            field = QLineEdit()
+            field.setPlaceholderText(title)
+            form.addWidget(field)
+            fields.append(field)
+        fields[-1].setEchoMode(QLineEdit.Password)
+        button = QPushButton('登录并开启同步')
+        button.clicked.connect(dialog.accept)
+        form.addWidget(button)
+        if not dialog.exec():
+            return
+        project, key, email, password = [field.text() for field in fields]
+        try:
+            if not email.strip() or not password:
+                raise ValueError()
+            self.team = Team(project.strip(), key.strip())
+        except ValueError:
+            self.tray.showMessage('团队模式', '请检查项目 ID、公开密钥和登录信息')
+            return
+        self.team_action.setText('退出团队 · 恢复个人模式')
+        self.sync_team((email.strip(), password))
+
+    def week(self):
+        return next((w for w in (self.snapshot or {}).get('windows', [])
+                     if w['duration'] == 10080 and w['reset'] > time.time()), None)
+
+    def end_team(self):
+        if getattr(self, "team", None):
+            self.team.cancelled = True
+        self.team = self.team_result = self.team_task = None
+        self.team_action.setText('团队模式…（可选）')
+        self.team_info.setVisible(False)
+        self.team_level = 0
+        self.update()
+
+    def sync_team(self, login=None):
+        if not self.team:
+            return
+        week = self.week()
+        if login and not week:
+            self.end_team()
+            return
+        if self.team_task:
+            if not self.team_task.done():
+                return
+            task, self.team_task = self.team_task, None
+            try:
+                data = task.result()
+                remaining = float(data['remaining'])
+                level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
+                self.team_info.setText(f"{data['name']} · 估算剩余 {remaining:.1f}% · {data['tokens']} tokens")
+                if level > self.team_level:
+                    self.tray.showMessage('团队周额度提醒', f'个人份额预计剩余 {remaining:.1f}%，仅提醒')
+                self.team_level = level
+                self.team_result = remaining
+                self.team_logged_in = True
+            except Exception:
+                self.team_result = None
+                if not self.team_logged_in:
+                    self.end_team()
+                    self.tray.showMessage('登录失败', '请检查团队配置、成员权限、网络及周重置时间')
+                    return
+                self.team_info.setText('同步失败 · 自动重试或退出后重新登录')
+            self.update()
+        if not week or (not login and time.monotonic() < self.team_next):
+            return
+        if login:
+            self.team_logged_in = False
+            self.team_info.setText('正在登录团队…')
+            self.team_info.setVisible(True)
+        if self.team.deadline != int(week['reset']):
+            self.team_level = 0
+            self.team_result = None
+        self.team_next = time.monotonic() + 60
+        self.team_task = self.team_pool.submit(self.team.sync, week, login)
 
     def watch_screen(self, screen):
         screen.availableGeometryChanged.connect(self.reposition)
@@ -434,6 +529,8 @@ class Island(QWidget):
             current = (should_show, stamp)
             if current != self.state:
                 dirty = True
+                if self.team and self.state and self.state[1] != current[1]:
+                    self.end_team()
                 self.state = current
                 self.worker.generation += 1
                 self.snapshot = None
@@ -460,6 +557,8 @@ class Island(QWidget):
                 if kind == 'error':
                     self.snapshot = None
                     self.busy = False
+        if self.team:
+            self.sync_team()
         if self.isVisible() and self.expanded and not self.motion:
             minutes = tuple(max(0, int(w['reset']-now))//60
                             for w in (self.snapshot or {}).get('windows', [])[:2])
@@ -540,6 +639,9 @@ class Island(QWidget):
                 p.restore()
         text(15,26 if not self.expanded else 36,'Q',17,'#ffffff',QFont.Weight.Bold)
         windows = (self.snapshot or {}).get('windows',[])
+        if self.team and self.team_result is not None:
+            windows = [dict(w, remaining=self.team_result, estimate=True)
+                       if w['duration']==10080 and int(w['reset'])==self.team.deadline else w for w in windows]
         if not self.expanded:
             if not windows:
                 text(45,25,'点击查看连接状态',10)
@@ -560,7 +662,7 @@ class Island(QWidget):
                 p.drawText(QRectF(cx-14,14,28,28),Qt.AlignmentFlag.AlignCenter,glyph)
             for i,win in enumerate(windows[:2]):
                 y=92+i*88
-                text(24,y,self.label(win),12,'#f5f7f5',QFont.Weight.Medium)
+                text(24,y,'我的周份额（估算）' if win.get('estimate') else self.label(win),12,'#f5f7f5',QFont.Weight.Medium)
                 text(235,y,f"{win['remaining']:.0f}% 剩余",12,'#ffffff',QFont.Weight.DemiBold)
                 bar(24,y+12,302,win['remaining'])
                 text(24,y+34,f"已用 {100-win['remaining']:.0f}%",9,'#a0aaa3')
@@ -585,6 +687,8 @@ class Island(QWidget):
 
     @staticmethod
     def label(win):
+        if win.get('estimate'):
+            return '周估'
         minutes=win['duration']
         return f'{minutes//1440} 天' if minutes>=1440 else f'{minutes//60} 小时'
 
@@ -663,6 +767,7 @@ class Island(QWidget):
             self.worker.commands.put((self.worker.generation,'reset',request))
 
     def quit(self):
+        self.end_team()
         self.worker.done.set()
         if self.worker.session:
             self.worker.session.process.terminate()

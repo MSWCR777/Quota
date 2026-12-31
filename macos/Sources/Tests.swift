@@ -80,7 +80,21 @@ enum IslandTests {
         NSApp.setActivationPolicy(.accessory)
         let store = QuotaStore()
         let controller = IslandWindowController(store: store)
+        precondition(TeamMode.shared.status.isEmpty)
         controller.verifyLayout()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var usage = LocalUsage()
+        usage.started = Date().addingTimeInterval(-10)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let row = #"{"type":"event_msg","timestamp":"\#(stamp)","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":43}}}}"#
+        try! Data((row+"\n"+row).utf8).write(to: folder.appendingPathComponent("test.jsonl"))
+        let end = Int(Date().timeIntervalSince1970)+86400
+        try! usage.scan(folder, until: end)
+        try! usage.scan(folder, until: end)
+        precondition(usage.days.values.reduce(0,+) == 43)
+        print("PASS: personal default and incremental local team counter")
         precondition(store.snapshot == nil)
         print("PASS: 40 offscreen expand/collapse cycles; fixed sizes; no network connection")
     }
