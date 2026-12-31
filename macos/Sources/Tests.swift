@@ -124,6 +124,8 @@ enum IslandTests {
         precondition(mode.notice.contains("30%"))
         mode.stop()
         print("PASS: silent team entry, reminder deduplication and weekly rollover")
+        precondition(weeklyShare(100,size:2) == "50.00%")
+        precondition(QuotaWindow(usedPercent:25,durationMinutes:10080,resetsAt:Date(),team:true,poolSize:2).amount == "37.50%")
         precondition([100.0,85,76,0].map(weeklyShare) == ["33.33%","28.33%","25.33%","0.00%"])
         mode.bind(nil)
         precondition(mode.display(weekly).amount == "76%")

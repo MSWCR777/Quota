@@ -1,5 +1,6 @@
 """Quota Windows desktop edition. Run --demo for a credential-free preview."""
 import hashlib
+import webbrowser
 import math
 import ntpath
 import os
@@ -17,7 +18,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
     QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup, QProgressBar, QCheckBox)
-from team import Team, preset, weekly_share, display_window
+from team import Team, TeamSyncError, preset, weekly_share, display_window
 import team_store
 from core import read_scoped_snapshot, Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
 
@@ -373,6 +374,8 @@ class Island(QWidget):
         menu = QMenu()
         menu.addAction('刷新额度', self.refresh)
         motion = menu.addAction('动态效果')
+        self.pool_size = 3
+        self.login_error = ""
         self.page = None
         self.notice_timer = QTimer(self)
         self.notice_timer.setSingleShot(True)
@@ -422,6 +425,8 @@ class Island(QWidget):
             return
         self.end_team()
         self.close_modes()
+        self.pool_size = 3
+        self.login_error = ""
         self.scope_epoch += 1
         self.scope = scope
         known = bool(scope and self.settings.value('teamRemembered/'+scope,False,type=bool))
@@ -471,6 +476,14 @@ class Island(QWidget):
             self.page = None
         self.update()
 
+    def open_console(self):
+        base = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
+        path = base / 'QuotaTeam.html'
+        if path.is_file() and self.scope:
+            webbrowser.open(path.as_uri() + '#' + self.scope)
+        else:
+            self.tray.showMessage('团队管理','请先连接 GPT，并确认已安装 QuotaTeam.html')
+
     def modes(self, login=False):
         self.close_modes()
         self.mode_switch.setVisible(self.expanded)
@@ -491,8 +504,13 @@ class Island(QWidget):
         form.setSpacing(5)
         row = QHBoxLayout()
         form.addLayout(row)
-        row.addWidget(QLabel('团队登录' if login else '团队用量'))
+        heading = QLabel('团队登录' if login else '本周份额')
+        heading.setStyleSheet('font-size:16px;font-weight:600;color:#f1faf7')
+        row.addWidget(heading)
         row.addStretch()
+        manage = QPushButton('管理与改密 ↗')
+        manage.clicked.connect(self.open_console)
+        row.addWidget(manage)
         motion = QPushButton('动效')
         motion.setCheckable(True)
         motion.setChecked(self.motion)
@@ -508,10 +526,13 @@ class Island(QWidget):
             status.setWordWrap(True)
             form.addWidget(status)
             if self.members:
-                form.addWidget(QLabel('本周估算剩余 · 满条 = 周总额的 33.33%'))
+                caption = QLabel(f'{self.pool_size} 人共享    /    每人上限 {weekly_share(100,self.pool_size)}    ·    估算值')
+                caption.setStyleSheet('color:#94b8ab;font-size:11px')
+                form.addWidget(caption)
             for m in self.members:
                 card = QFrame()
-                card.setStyleSheet('QFrame#member {background:#1d312c;border-radius:8px}')
+                card.setStyleSheet('QFrame#member {border-radius:10px;background:' +
+                    ('#194236;border:1px solid #34745e' if m['mine'] else '#182c26') + '}')
                 card.setObjectName('member')
                 box = QVBoxLayout(card)
                 box.setContentsMargins(8,4,8,4)
@@ -528,7 +549,7 @@ class Island(QWidget):
                 if m['synced'] is not None:
                     balance = min(100, max(0, m['remaining']))
                     color = '#ff7676' if balance <= 10 else '#ffb754' if balance <= 30 else '#72e7be'
-                    amount = QLabel(weekly_share(balance))
+                    amount = QLabel(weekly_share(balance,self.pool_size))
                     amount.setStyleSheet(f'color:{color};font-weight:600')
                     top.addWidget(amount)
                     bar = QProgressBar()
@@ -571,12 +592,12 @@ class Island(QWidget):
             synced = member['synced']
             if synced:
                 stamp = time.strftime('%m-%d %H:%M', time.localtime(synced))
-                layout.addWidget(QLabel(f"{member['tokens']:,} Tokens   ·   个人估算剩余 {weekly_share(member['remaining'])}"))
+                layout.addWidget(QLabel(f"{member['tokens']:,} Tokens   ·   个人估算剩余 {weekly_share(member['remaining'],self.pool_size)}"))
                 layout.addWidget(QLabel('最近同步  ' + stamp))
             else:
                 layout.addWidget(QLabel('本周尚未同步'))
             layout.addSpacing(12)
-        layout.addWidget(QLabel('每人上限 33.33%，数字以整周总额度为基准。'))
+        layout.addWidget(QLabel(f'每人上限 {weekly_share(100,self.pool_size)}，数字以整周总额度为基准。'))
         close = QPushButton('关闭')
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
@@ -649,15 +670,21 @@ class Island(QWidget):
     def login_form(self, form, page):
         epoch = self.scope_epoch
         saved = preset()
-        note = QLabel('同步本机 Token 数、周用量和重置时间。成员可互看邮箱及汇总用量。系统将记住登录。')
+        note = QLabel(self.login_error or '同步 Token 数、周用量和重置时间。成员可见彼此邮箱及汇总用量。系统记住登录。')
+        note.setStyleSheet('font-size:11px;color:' + ('#ffb678' if self.login_error else '#afc8bf'))
         note.setWordWrap(True)
         form.addWidget(note)
         fields = []
-        for title in ('Supabase 项目 ID（20 位）', 'sb_publishable_…', '团队邮箱', '团队密码（请勿使用 GPT 密码）'):
+        for title in ('团队配置码或旧版项目 ID', '旧版公开密钥 · 配置码无需填写', '团队邮箱', '团队密码（请勿使用 GPT 密码）'):
             field = QLineEdit()
             field.setPlaceholderText(title)
+            field.setStyleSheet('QLineEdit{background:#101e1b;padding:5px 9px;border-radius:8px} QLineEdit:focus{border:1px solid #68d8b3}')
             fields.append(field)
         fields[-1].setEchoMode(QLineEdit.Password)
+        def changed(value):
+            fields[1].setVisible(bool(value) and not value.startswith('quota2:'))
+            fields[-1].clear()
+        fields[0].textChanged.connect(changed)
         advanced = QPushButton('高级设置 · 其他项目')
         if saved:
             advanced.toggled.connect(lambda: fields[-1].clear())
@@ -668,9 +695,12 @@ class Island(QWidget):
             if saved:
                 field.hide()
                 advanced.toggled.connect(field.setVisible)
+        fields[1].hide()
+        advanced.toggled.connect(lambda on: fields[1].setVisible(on and bool(fields[0].text()) and not fields[0].text().startswith('quota2:')))
         for field in fields[2:]:
             form.addWidget(field)
-        button = QPushButton('登录并开启同步')
+        button = QPushButton('登录并同步   →')
+        button.setStyleSheet('QPushButton{background:#85ebc6;color:#09251c;border:none;font-weight:600;padding:6px;border-radius:9px}')
         form.addWidget(button)
         def submit():
             if self.page is not page or self.team:
@@ -687,12 +717,16 @@ class Island(QWidget):
         if saved and not advanced.isChecked():
             project, key = saved
         try:
+            if project.strip().startswith('quota2:'):
+                prefix, host, key = project.strip().split(':')
+                project = prefix + ':' + host
             if not email.strip() or not password:
                 raise ValueError()
             self.team = Team(project.strip(), key.strip())
         except ValueError:
             self.tray.showMessage('团队模式', '请检查项目 ID、公开密钥和登录信息')
             return
+        self.login_error = ""
         self.begin_team((email.strip(), password))
         self.modes()
 
@@ -763,11 +797,12 @@ class Island(QWidget):
                     self.settings.setValue('teamActive/'+self.scope, True)
                     self.settings.setValue('teamRemembered/'+self.scope, True)
                     self.logout_action.setVisible(True)
+                self.pool_size = 2 if data.get('size') == 2 else 3
                 remaining = float(data['remaining'])
                 if not self.demo:
                     member = next((m['label'] for m in self.members if m['mine']), data['name'])
                     self.check_balance(remaining, member, self.request_deadline)
-                self.team_info.setText(f"{data['name']} · 估算剩余 {weekly_share(remaining)} · {data['tokens']} tokens")
+                self.team_info.setText(f"{data['name']} · 估算剩余 {weekly_share(remaining,self.pool_size)} · {data['tokens']} tokens")
                 self.refresh_modes()
                 self.team_result = remaining
                 self.result_deadline = self.request_deadline
@@ -775,6 +810,11 @@ class Island(QWidget):
             except Exception as exc:
                 self.members_action.setVisible(False)
                 self.team_result = None
+                if isinstance(exc, TeamSyncError):
+                    self.login_error = str(exc)
+                    self.select_personal()
+                    self.modes(login=True)
+                    return
                 if getattr(exc, 'code', None) in (400, 401, 403) and '/auth/' in getattr(exc, 'url', ''):
                     self.sign_out()
                     self.tray.showMessage('团队模式', '登录已失效或密码不正确，请重新登录')
@@ -1017,7 +1057,7 @@ class Island(QWidget):
                                       self.team_result) for w in windows]
         for win in windows:
             if win.get('estimate'):
-                win['amount'] = '待同步' if win['pending'] else weekly_share(win['remaining'])
+                win['amount'] = '待同步' if win['pending'] else weekly_share(win['remaining'],self.pool_size)
         if not self.expanded:
             if self.notice:
                 text(42,25,self.notice,9,'#ffb754')
@@ -1052,9 +1092,9 @@ class Island(QWidget):
                 text(210 if win.get('estimate') else 235,y,amount if win.get('pending') else amount+' 剩余',12,'#ffffff',QFont.Weight.DemiBold)
                 bar(24,y+12,302,win['remaining'])
                 if win.get('estimate'):
-                    used = '—' if win['pending'] else weekly_share(100-win['remaining'])
+                    used = '—' if win['pending'] else weekly_share(100-win['remaining'],self.pool_size)
                     text(24,y+34,'已用 '+used,9,'#a0aaa3')
-                    text(212,y+34,'个人上限 33.33%',9,'#a0aaa3')
+                    text(212,y+34,'个人上限 '+weekly_share(100,self.pool_size),9,'#a0aaa3')
                 else:
                     text(24,y+34,f"已用 {100-win['remaining']:.0f}%",9,'#a0aaa3')
                     text(264,y+34,'总量 100%',9,'#a0aaa3')

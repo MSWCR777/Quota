@@ -1,0 +1,134 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<title>Quota · 团队管理</title>
+<style>
+*{box-sizing:border-box}body{background:radial-gradient(ellipse at top left,#143f33,transparent 65%),#091411;color:#eefaf4;font:15px/1.65 system-ui;margin:auto;padding:5vh 16px;max-width:780px;min-height:100vh}
+h1{font-size:29px;letter-spacing:-.8px}small,p,summary{color:#a7c3b8}section,details{background:#14231fe8;border:1px solid #31453f;padding:22px;border-radius:20px;margin:14px 0}h2{font-size:18px;margin:0 0 12px}input,button,select{font:inherit;border-radius:10px;padding:9px 13px;color:inherit;background:#0b1815;border:1px solid #425850;max-width:100%;margin:4px 0}input:not([type=checkbox]),select{width:100%}input:focus{outline:2px solid #82e7c2}button,summary{cursor:pointer}button:hover{border-color:#82e7c2}button.main{background:#83edc6;color:#08251c;font-weight:650}button:disabled{opacity:.5}#msg{position:sticky;top:8px;background:#26463b;color:#ffda9d;border-radius:10px;padding:8px 14px;z-index:1}#msg:empty{display:none}label{display:block;padding:5px 0}a,b{color:#83edc6}code{overflow-wrap:anywhere}nav{display:flex;gap:8px;flex-wrap:wrap}button.active{color:#83edc6;border-color:#83edc6}textarea{width:100%;height:150px} [hidden]{display:none!important}
+</style>
+<header><b>◉　QUOTA　 /　团队空间</b><h1>管理你的团队</h1></header>
+<div id="msg" role="status"></div>
+<section id="connection">
+<h2>连接自建项目</h2>
+<input id="project" placeholder="项目 ID、项目 URL 或 quota2 配置码" autocomplete="off">
+<input id="key" placeholder="sb_publishable_… 公开密钥" autocomplete="off">
+<small id="host"></small><br>
+<button id="probe">检查连接</button> <button id="share">复制配置码</button>
+</section>
+<nav><button id="admin" class="active">管理员登录</button><button id="member">首次设置密码</button><button id="setup">自建引导</button></nav>
+<section id="signin">
+<h2 id="title">管理员登录</h2>
+<input id="email" placeholder="团队邮箱" type="email" autocomplete="username">
+<input id="password" placeholder="团队密码，请勿使用 GPT 密码" type="password" autocomplete="current-password">
+<div id="change" hidden><input type="password" id="newpass" placeholder="新密码，至少 12 位" autocomplete="new-password"><input type="password" id="again" placeholder="确认新密码" autocomplete="new-password"></div>
+<p>确认上方项目属于你的团队。密码仅发送至该项目，请勿使用陌生人提供的配置。</p>
+<button id="enter" class="main">登录管理</button>
+</section>
+<section id="guide" hidden>
+<h2>一次性部署</h2>
+<p>1. <a href="https://supabase.com/dashboard/new" target="_blank" rel="noreferrer">新建独立 Supabase 项目</a>，在上方填写项目 ID 和公开密钥。进入 Authentication → Users 创建并确认管理员，关闭公开注册。</p>
+<button id="users">打开用户管理</button>
+<p>2. 粘贴管理员的 User UID，复制 SQL 到项目 SQL Editor 执行。初始化后不会覆盖原管理员。</p>
+<input id="uid" placeholder="管理员 UUID"><button id="sql">复制初始化 SQL</button> <button id="editor">打开 SQL 编辑器</button>
+<p>3. 在 Edge Functions 创建名为 <b>quota-admin</b> 的函数，粘贴代码部署。该函数自行验证登录令牌，使用新签名密钥时关闭旧版 Verify JWT。管理员密钥仅由服务端环境提供。</p>
+<button id="source">复制函数代码</button> <button id="functions">打开函数管理</button>
+<textarea id="fallback" readonly hidden></textarea>
+<p>4. 回到管理员登录，录入成员、创建额度池。分享配置码，初始密码请单独私下交付。老版项目请先阅读迁移说明。</p>
+</section>
+<div id="manage" hidden>
+<section><h2>团队成员</h2><div id="list"></div><button id="leave">退出管理</button></section>
+<section><h2>添加成员或重置临时密码</h2>
+<select id="target"></select><input type="email" id="who" placeholder="成员邮箱" autocomplete="off">
+<input id="initial" type="password" autocomplete="new-password" placeholder="临时密码，至少 12 位">
+<input id="confirm" type="password" autocomplete="new-password" placeholder="确认临时密码">
+<button id="random">生成临时密码</button> <button id="show">显示 / 隐藏</button> <button class="main" id="create">确认添加</button>
+<p>仅供独立团队项目。成员须在首次同步前自行修改密码。停用会立即阻止后续同步，不删除历史记录。</p>
+<details><summary>导入已有的已验证用户</summary><input id="existing" placeholder="Supabase User UID"><button id="import">导入用户</button></details>
+</section>
+<section><h2>当前 GPT 账号的额度池</h2>
+<small>账号标识　<code id="scope"></code></small>
+<p>选择 2 人或 3 人。管理员可不占用名额。开始同步后，本周内不能更改分配名单。</p>
+<div id="roster"></div><b id="split"></b><br><button id="save" class="main">保存额度池</button>
+<p id="total"></p></section></div>
+<script>
+const sqlText=__SQL__, source=__EDGE__
+const $=id=>document.getElementById(id), msg=s=>$('msg').textContent=s
+const scope=location.hash.slice(1);location.hash=''
+$('scope').textContent=/^[a-f0-9]{64}$/.test(scope)?scope:'请从已连接 GPT 账号的额度岛打开'
+let token='',mode='admin',project='',key='',activePool=[]
+function config(){
+ const raw=$('project').value.trim()
+ if(raw.startsWith('quota2:')){
+ const parts=raw.split(':');if(parts.length!==3)throw Error('配置码格式错误')
+ $('project').value=parts[1];$('key').value=parts[2]
+ }
+ const id=$('project').value.trim().replace(/^https:\/\//,'').replace(/\.supabase\.co\/?$/,'')
+ if(!/^[a-z0-9]{20}$/.test(id)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test($('key').value.trim()))throw Error('请填写正确的项目和公开密钥')
+ project=id;key=$('key').value.trim()
+ $('host').textContent='目标项目　'+id+'.supabase.co'
+}
+$('project').oninput=$('key').oninput=()=>{try{config()}catch{$('host').textContent=''}}
+async function request(path,data){
+ const r=await fetch('https://'+project+'.supabase.co/'+path,{method:data?'POST':'GET',redirect:'error',headers:{apikey:key,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:data?JSON.stringify(data):undefined})
+ const body=await r.json().catch(()=>({}))
+ if(!r.ok)throw Error(({'Week active':'本周已开始，重置后可修改名单',Forbidden:'没有管理员权限或不允许重置此成员',Password:'请使用不同的新密码，至少 12 位','Unknown user':'未找到已验证用户','Email or password rejected':'邮箱已注册或密码不符合要求'}[body.error])||'请求未成功，请检查账号、项目和函数部署（HTTP '+r.status+'）')
+ return body
+}
+const rpc=data=>request('functions/v1/quota-admin',data)
+function bind(id,fn){$(id).onclick=async()=>{msg('');$(id).disabled=true;try{config();await fn()}catch(e){msg(e.message)}finally{$(id).disabled=false}}}
+async function copy(text){try{await navigator.clipboard.writeText(text);msg('已复制')}catch{$('fallback').hidden=false;$('guide').hidden=false;$('fallback').value=text;$('fallback').select();msg('请手动复制选中文字')}}
+bind('probe',async()=>{await request('auth/v1/health');msg('身份服务可用，管理员登录后可核验数据库和函数')})
+bind('share',()=>copy('quota2:'+project+':'+key))
+bind('sql',()=>{if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test($('uid').value))throw Error('请检查管理员 UUID');return copy(sqlText.replace('ADMIN_UUID',$('uid').value))})
+bind('source',()=>copy(source))
+for(const [id,path] of Object.entries({editor:'sql/new',users:'auth/users',functions:'functions'}))bind(id,()=>window.open('https://supabase.com/dashboard/project/'+project+'/'+path,'_blank','noopener'))
+for(const m of ['admin','member','setup'])$(m).onclick=()=>{
+ mode=m;msg('');$('password').value=$('newpass').value=$('again').value=''
+ for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.id===m)
+ $('guide').hidden=m!=='setup';$('signin').hidden=m==='setup';$('change').hidden=m!=='member'
+ $('title').textContent=m==='member'?'设置自己的团队密码':'管理员登录'
+ $('enter').textContent=m==='member'?'更改密码':'登录管理'
+}
+bind('enter',async()=>{
+ const password=$('password').value,next=$('newpass').value,member=mode==='member'
+ if(member&&(next.length<12||next!==$('again').value||password===next))throw Error('请确认新密码一致、不同于初始密码且至少 12 位')
+ $('password').value=$('newpass').value=$('again').value=''
+ $('project').disabled=$('key').disabled=true
+ try{
+ token=(await request('auth/v1/token?grant_type=password',{email:$('email').value.trim(),password})).access_token
+ if(member){await rpc({op:'change',current:password,password:next});msg('已更改，请回到额度岛使用新密码登录');token='';return}
+ render(await rpc({op:'list'}))
+ $('manage').hidden=false;$('signin').hidden=document.querySelector('nav').hidden=true
+ }catch(e){token='';throw e}finally{if(!token)$('project').disabled=$('key').disabled=false}
+})
+$('leave').onclick=()=>{token='';location.reload()}
+function render(data){
+ const pools=data.pools||{};activePool=pools[scope]||[]
+ $('total').textContent='已创建 '+Object.keys(pools).length+' 个独立额度池。切换 GPT 账号后重新打开管理页，可管理对应额度池。'
+ $('list').replaceChildren();$('roster').replaceChildren();$('target').replaceChildren(new Option('新建成员',''))
+ for(const m of data.people){
+ const row=document.createElement('div');row.textContent=m.email+' · '+(m.admin?'管理员':!m.enabled?'已停用':m.pending?'待改密':'成员')+'　'
+ if(!m.admin){
+ const b=document.createElement('button');b.textContent=m.enabled?'停用':'恢复'
+ b.onclick=async()=>{if(!confirm(b.textContent+' '+m.email+'？'))return;try{render(await rpc({op:m.enabled?'disable':'enable',target:m.id}))}catch(e){msg(e.message)}}
+ row.append(b)}
+ $('list').append(row)
+ if(m.managed&&m.enabled)$('target').add(new Option('重置 '+m.email,m.id))
+ if(m.enabled){const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.value=m.id;c.checked=activePool.includes(m.id);c.onchange=split;l.append(c,'  '+m.email);$('roster').append(l)}
+ }
+ $('target').onchange();split()
+}
+const seats=()=>Array.from(document.querySelectorAll('#roster input:checked'),c=>c.value)
+function split(){const n=seats().length;$('split').textContent=n===2?'每人 50%':n===3?'每人 33.33%':'请选择 2 或 3 位成员'}
+$('target').onchange=()=>{$('who').hidden=!!$('target').value;$('create').textContent=$('target').value?'重置临时密码':'确认添加';$('initial').value=$('confirm').value=''}
+$('random').onclick=()=>{$('initial').value=$('confirm').value='Q7!a'+Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('')}
+$('show').onclick=()=>{$('initial').type=$('initial').type==='password'?'text':'password'}
+bind('create',async()=>{
+ const password=$('initial').value,target=$('target').value,email=$('who').value.trim()
+ if(password.length<12||password!==$('confirm').value||(!target&&(!email||!$('who').checkValidity())))throw Error('请检查邮箱及两次密码')
+ if(!confirm('请先安全记录临时密码。确认'+$('target').selectedOptions[0].text+' '+(target?'':email)+'？'))return
+ $('initial').value=$('confirm').value='';$('initial').type='password'
+ render(await rpc({op:target?'reset':'create',email,password,target}));msg('已保存，成员需先设置自己的密码')
+})
+bind('import',async()=>{render(await rpc({op:'import',target:$('existing').value.trim()}));msg('已导入，原密码不变')})
+bind('save',async()=>{if(!/^[a-f0-9]{64}$/.test(scope)||![2,3].includes(seats().length))throw Error('请从额度岛打开，并选择 2 或 3 人');render(await rpc({op:'pool',pool:scope,seats:seats()}));msg('额度池已保存，回到额度岛登录即可')})
+</script></html>

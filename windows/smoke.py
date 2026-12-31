@@ -34,12 +34,19 @@ with patch('main.time.time', return_value=104):
 assert expanded_a != expanded_b, 'animated expanded background did not change'
 assert island.snapshot['windows'][0]['remaining']==80
 assert island.team is None and not island.team_info.isVisible()
-from team import Team
+from team import Team, weekly_share
+assert weekly_share(100,2)=='50.00%' and weekly_share(100)=='33.33%'
+assert Team('quota2:'+'a'*20,'sb_publishable_test').url=='https://'+'a'*20+'.supabase.co'
 from PySide6.QtWidgets import QProgressBar, QLineEdit, QPushButton
 def inspect_login(dialog):
     assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 2
     next(b for b in dialog.findChildren(QPushButton) if '其他项目' in b.text()).click()
-    assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 4
+    inputs = dialog.findChildren(QLineEdit)
+    assert len([f for f in inputs if not f.isHidden()]) == 3
+    inputs[0].setText('a'*20)
+    assert len([f for f in inputs if not f.isHidden()]) == 4
+    inputs[0].setText('quota2:'+'a'*20+':sb_publishable_test')
+    assert inputs[1].isHidden()
     return 0
 with patch('main.preset',return_value=('a'*20,'sb_publishable_test')):
     island.modes()

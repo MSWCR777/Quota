@@ -80,6 +80,8 @@ func teamResponseError(_ data: Data, code: Int, auth: Bool) -> TeamError {
     if code == 429 { return .sync("请求过于频繁，请稍后重试") }
     if auth && [400,401,403].contains(code) { return .expired }
     switch body?["message"] as? String {
+    case "Change initial password": return .sync("请点「管理与改密」设置自己的密码")
+    case "Pool unavailable": return .sync("请管理员为当前 GPT 账号分配额度池")
     case "Weekly reset mismatch": return .sync("周重置时间与团队不一致，请核对当前 GPT 账号")
     case "Not a team member": return .sync("该邮箱尚未加入团队或成员已停用")
     case "Invalid sample": return .sync("额度数据或时间无效，请刷新后重试")
@@ -108,11 +110,16 @@ struct TeamPreset: Decodable {
     }
 }
 
+func weeklyShare(_ value: Double, size: Int) -> String {
+    String(format:"%.2f%%", min(100,max(0,value))/(size == 2 ? 2 : 3))
+}
 func weeklyShare(_ value: Double) -> String {
-    String(format:"%.2f%%", min(100,max(0,value))/3)
+    weeklyShare(value,size:3)
 }
 
 struct TeamReport: Decodable {
+    var size: Int? = nil
+    var capacity: Int { size == 2 ? 2 : 3 }
     let members: [TeamMember]?
     let name: String
     let remaining: Double
@@ -219,7 +226,9 @@ private actor TeamClient {
     func post(_ path: String, _ body: [String: Any]) async throws -> Data {
         try Task.checkCancellation()
         guard stamp == currentCredentialStamp() else { throw CancellationError() }
-        var req = URLRequest(url: URL(string: "https://\(project).supabase.co"+path)!, timeoutInterval: 12)
+        let host = project.hasPrefix("quota2:") ? String(project.dropFirst(7)) : project
+        guard host.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil else { throw TeamError.storage }
+        var req = URLRequest(url: URL(string: "https://\(host).supabase.co"+path)!, timeoutInterval: 12)
         req.httpMethod = "POST"
         req.setValue(key, forHTTPHeaderField: "apikey")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -245,8 +254,14 @@ private actor TeamClient {
         }
         let end = Int(week.resetsAt.timeIntervalSince1970)
         func report(_ day: String, _ n: Int) async throws -> TeamReport {
-            let data = try await post("/rest/v1/rpc/quota_sync", ["p_deadline":end,"p_used":week.usedPercent,
-                "p_client":client,"p_day":day,"p_tokens":n])
+            var payload: [String:Any] = ["p_deadline":end,"p_used":week.usedPercent,
+                "p_client":client,"p_day":day,"p_tokens":n]
+            let v2 = project.hasPrefix("quota2:")
+            if v2 {
+                guard let account else { throw TeamError.storage }
+                payload["p_scope"] = account
+            }
+            let data = try await post("/rest/v1/rpc/quota_sync" + (v2 ? "_v2" : ""),payload)
             return try JSONDecoder().decode(TeamReport.self, from: data)
         }
         if login != nil {
@@ -394,7 +409,7 @@ final class TeamMode: ObservableObject {
         guard let report, window.resetsAt == deadline, window.resetsAt > Date() else {
             return QuotaWindow(usedPercent:100, durationMinutes:10080, resetsAt:window.resetsAt, team:true, pending:true)
         }
-        return QuotaWindow(usedPercent:100-report.remaining, durationMinutes:10080, resetsAt:window.resetsAt, team:true)
+        return QuotaWindow(usedPercent:100-report.remaining, durationMinutes:10080, resetsAt:window.resetsAt, team:true, poolSize:report.capacity)
     }
 
     func stop() {
@@ -416,7 +431,15 @@ final class TeamMode: ObservableObject {
         else { loginFailure("尚未确认 GPT 账号，团队同步已暂停"); return }
         let epoch = revision
         if remembered && !temporaryLogin { resume(store); return }
-        guard project.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil,
+        var project = project.trimmingCharacters(in:.whitespacesAndNewlines)
+        var key = key.trimmingCharacters(in:.whitespacesAndNewlines)
+        if project.hasPrefix("quota2:") {
+            let parts = project.components(separatedBy:":")
+            guard parts.count == 3 else { loginFailure("配置码不完整"); return }
+            project = "quota2:" + parts[1]
+            key = parts[2]
+        }
+        guard project.range(of:"^(quota2:)?[a-z0-9]{20}\\z", options:.regularExpression) != nil,
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
               !email.isEmpty, !password.isEmpty
         else { loginFailure("请检查团队登录信息"); return }
@@ -453,7 +476,7 @@ final class TeamMode: ObservableObject {
                         }
                         login = nil
                         report = data
-                        status = "\(data.name) · 估算剩余 \(weeklyShare(data.remaining)) · \(data.tokens) tokens"
+                        status = "\(data.name) · 估算剩余 \(weeklyShare(data.remaining,size:data.capacity)) · \(data.tokens) tokens"
                         checkBalance(data.remaining, scope:scope, project:client.project,
                                      member:data.members?.first(where: { $0.mine })?.label ?? data.name,
                                      reset:Int(week.resetsAt.timeIntervalSince1970))

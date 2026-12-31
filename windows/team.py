@@ -34,11 +34,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class TeamSyncError(Exception):
+    pass
+
+
 class Team:
     def __init__(self, project, key):
-        if not re.fullmatch('[a-z0-9]{20}', project) or not re.fullmatch('sb_publishable_[A-Za-z0-9_-]+', key):
+        self.v2 = project.startswith('quota2:')
+        host = project.removeprefix('quota2:')
+        if not re.fullmatch('[a-z0-9]{20}', host) or not re.fullmatch('sb_publishable_[A-Za-z0-9_-]+', key):
             raise ValueError('请输入项目 ID 和公开密钥')
-        self.url = 'https://' + project + '.supabase.co'
+        self.url = 'https://' + host + '.supabase.co'
         self.project = project
         self.account = None
         self.stamp = None
@@ -60,8 +66,19 @@ class Team:
         if path.startswith('/rest/'):
             headers['Authorization'] = 'Bearer ' + self.access
         req = urllib.request.Request(self.url + path, json.dumps(data).encode(), headers)
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as response:
-            return json.load(response)
+        try:
+            with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if self.v2 and path.startswith('/rest/'):
+                reason = json.load(error).get('message')
+                message = {'Change initial password':'请在「管理与改密」中设置自己的密码',
+                           'Pool unavailable':'请管理员为当前 GPT 账号分配额度池',
+                           'Not a team member':'成员不存在或已停用',
+                           'Weekly reset mismatch':'请核对 GPT 账号及周重置时间'}.get(reason)
+                if message:
+                    raise TeamSyncError(message) from None
+            raise
 
     def auth(self, email=None, password=None):
         grant = 'password' if email else 'refresh_token'
@@ -118,8 +135,11 @@ class Team:
                 self.save_refresh(self)
         deadline = int(week['reset'])
         def report(day, n):
-            return self.post('/rest/v1/rpc/quota_sync', dict(p_deadline=deadline,
-                p_used=100-week['remaining'], p_client=self.client, p_day=day, p_tokens=n))
+            payload = dict(p_deadline=deadline,
+                p_used=100-week['remaining'], p_client=self.client, p_day=day, p_tokens=n)
+            if self.v2:
+                payload['p_scope'] = self.account
+            return self.post('/rest/v1/rpc/quota_sync' + ('_v2' if self.v2 else ''), payload)
         if login:
             report(datetime.now(timezone.utc).date().isoformat(), 0)
             if self.save_refresh:
@@ -131,9 +151,9 @@ class Team:
         return result
 
 
-def weekly_share(balance):
+def weekly_share(balance, size=3):
     """Convert a personal 0–100 balance to points of the full weekly pool."""
-    return f'{max(0, min(100, balance))/3:.2f}%'
+    return f'{max(0, min(100, balance))/(2 if size == 2 else 3):.2f}%'
 
 
 def display_window(window, team_active, deadline, balance):

@@ -29,13 +29,14 @@ struct QuotaWindow: Equatable {
 
     var team = false
     var pending = false
+    var poolSize = 3
     var amount: String {
         if pending { return "待同步" }
-        return team ? weeklyShare(remainingPercent) : percent(remainingPercent)
+        return team ? weeklyShare(remainingPercent,size:poolSize) : percent(remainingPercent)
     }
     var usedLabel: String {
         if pending { return "已用 —" }
-        return "已用 " + (team ? weeklyShare(usedPercent) : percent(usedPercent))
+        return "已用 " + (team ? weeklyShare(usedPercent,size:poolSize) : percent(usedPercent))
     }
     var remainingPercent: Double { max(0, min(100, 100 - usedPercent)) }
 }
@@ -731,6 +732,7 @@ struct TotalQuotaBar: View {
 
 struct MemberBalanceRow: View {
     let member: TeamMember
+    let size: Int
     private var tint: Color {
         member.remaining <= 10 ? .red : member.remaining <= 30 ? .orange : .mint
     }
@@ -740,10 +742,10 @@ struct MemberBalanceRow: View {
             HStack(spacing:5) {
                 Text(member.label).bold().lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled).help(member.label)
-                if member.mine { Text("我").foregroundStyle(.mint) }
+                if member.mine { Text("我").font(.system(size:9,weight:.bold)).padding(.horizontal,4).background(.mint.opacity(0.16),in:Capsule()).foregroundStyle(.mint) }
                 Spacer(minLength:0)
                 if member.synced != nil {
-                    Text(weeklyShare(member.remaining)).bold().monospacedDigit().foregroundStyle(tint)
+                    Text(weeklyShare(member.remaining,size:size)).bold().monospacedDigit().foregroundStyle(tint)
                 }
             }
             if let stamp = member.synced {
@@ -760,8 +762,18 @@ struct MemberBalanceRow: View {
                     Text("同步 " + DateFormatter.localizedString(from:Date(timeIntervalSince1970:stamp),dateStyle:.short,timeStyle:.short))
                 }.font(.system(size:10)).foregroundStyle(.white.opacity(0.68))
             } else { Text("本周尚未同步").foregroundStyle(.secondary) }
-        }.padding(.horizontal,8).padding(.vertical,4)
-        .background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+        }.padding(.horizontal,10).padding(.vertical,6)
+        .background(member.mine ? Color.mint.opacity(0.12) : Color.white.opacity(0.055),in:RoundedRectangle(cornerRadius:11))
+        .overlay(RoundedRectangle(cornerRadius:11).stroke(member.mine ? Color.mint.opacity(0.34) : Color.white.opacity(0.07)))
+    }
+}
+
+private struct LoginStyle: TextFieldStyle {
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        configuration.textFieldStyle(.plain).font(.system(size:12))
+            .padding(.horizontal,11).frame(height:30)
+            .background(Color.black.opacity(0.24), in:RoundedRectangle(cornerRadius:9))
+            .overlay(RoundedRectangle(cornerRadius:9).stroke(.white.opacity(0.16)))
     }
 }
 
@@ -778,34 +790,57 @@ struct ModePage: View {
     @State private var custom = false
     @State private var temporary = false
     private static let preset = TeamPreset.load()
+    private var size: Int { team.report?.capacity ?? 3 }
+    private func console() {
+        guard let scope = store.snapshot?.scope,
+              let page = Bundle.main.url(forResource:"QuotaTeam",withExtension:"html"),
+              var url = URLComponents(url:page,resolvingAgainstBaseURL:false) else { return }
+        url.fragment = scope
+        if let destination = url.url, let browser = NSWorkspace.shared.urlForApplication(toOpen:URL(string:"https://supabase.com")!) {
+            NSWorkspace.shared.open([destination],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration())
+        }
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
+            HStack {
+                Text(team.active ? "本周份额" : "团队登录").font(.system(size:16,weight:.semibold))
+                Spacer()
+                Button(action:console) { Label("管理与改密",systemImage:"arrow.up.right.square") }
+                    .buttonStyle(.plain).foregroundStyle(.mint).help("打开本地管理页 · 自建、改密与成员管理")
+            }
             if team.active {
-                Text(team.notice.isEmpty ? team.status : team.notice)
-                    .foregroundStyle(team.notice.isEmpty ? Color.white : .orange)
-                    .lineLimit(1).minimumScaleFactor(0.7)
                 if let members = team.report?.members, !members.isEmpty {
-                    Text("本周估算剩余 · 满条 = 周总额的 33.33%")
-                        .font(.system(size:10)).foregroundStyle(.secondary)
+                    Text(team.notice.isEmpty ? "\(size) 人共享    /    每人上限 " + weeklyShare(100,size:size) + "   ·   估算值" : team.notice)
+                        .font(.system(size:11)).foregroundStyle(team.notice.isEmpty ? Color.white.opacity(0.62) : Color.orange)
+                        .frame(maxWidth:.infinity,alignment:.leading)
                     ScrollView {
                         VStack(spacing: 5) {
                             ForEach(Array(members.enumerated()), id: \.offset) { _, member in
-                                MemberBalanceRow(member:member)
+                                MemberBalanceRow(member:member,size:size)
                             }
                         }
                     }
-                } else { Spacer() }
+                } else {
+                    Spacer()
+                    Text(team.status).foregroundStyle(.secondary)
+                    Spacer()
+                }
             } else {
+                ScrollView {
+                VStack(spacing:6) {
                 if !team.status.isEmpty {
                     Text(team.status).font(.system(size:11,weight:.medium))
                         .foregroundStyle(.orange).lineLimit(2).minimumScaleFactor(0.85)
                         .frame(maxWidth:.infinity,alignment:.leading)
                 }
-                Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
+                Text("同步 Token 数、周用量和重置时间，成员可互看邮箱及汇总。").font(.system(size:10)).foregroundStyle(.white.opacity(0.65)).frame(maxWidth:.infinity,alignment:.leading)
                 if custom || Self.preset == nil {
-                    TextField("Supabase 项目 ID", text:$project).focused($loginFocus, equals:.project)
-                    TextField("sb_publishable_…", text:$key).focused($loginFocus, equals:.key)
+                    TextField("团队配置码 / 旧版项目 ID", text:$project).focused($loginFocus, equals:.project)
+                        .onChange(of:project) { _ in password = "" }
+                    if !project.isEmpty && !project.hasPrefix("quota2:") {
+                        TextField("旧版公开密钥 · 配置码无需填写", text:$key).focused($loginFocus, equals:.key)
+                    }
                 }
                 TextField("团队邮箱", text:$email).focused($loginFocus, equals:.email)
                     .onAppear {
@@ -823,17 +858,25 @@ struct ModePage: View {
                         Button(custom ? "默认项目" : "其他项目") { custom.toggle(); password = "" }
                     }
                 }
-                Button(temporary ? "登录并同步 · 退出后失效" : "登录并同步 · 钥匙串记住登录") {
+                Button {
                     let saved = custom ? nil : Self.preset
                     team.toggle(store, temporaryLogin:temporary || team.remembered, project:saved?.project ?? project,
                         key:saved?.key ?? key, email:email.trimmingCharacters(in:.whitespacesAndNewlines), password:password)
                     password = ""
-                }.disabled(email.isEmpty || password.isEmpty)
+                } label: {
+                    Text(temporary ? "临时登录并同步   →" : "登录并同步   →")
+                        .font(.system(size:13,weight:.semibold)).frame(maxWidth:.infinity).frame(height:30)
+                        .foregroundStyle(Color(red:0.03,green:0.16,blue:0.12))
+                        .background(Color.mint.opacity(email.isEmpty || password.isEmpty ? 0.55 : 1),in:RoundedRectangle(cornerRadius:9))
+                }.buttonStyle(.plain).disabled(email.isEmpty || password.isEmpty)
+                }.textFieldStyle(LoginStyle()).padding(.horizontal,1)
+                }
             }
             HStack {
                 Toggle("动效", isOn:$motion).toggleStyle(.switch)
                 Spacer()
-                if team.memoryOnly { Text("仅本次有效 · 未写入钥匙串").font(.system(size:10)).foregroundStyle(.orange) }
+                if team.memoryOnly { Text("仅本次有效").font(.system(size:10)).foregroundStyle(.orange) }
+                if !team.active && !temporary { Text("钥匙串记住登录").foregroundStyle(.secondary).font(.system(size:10)) }
                 if team.temporary { Button("结束临时登录") { team.personal() } }
                 else if team.remembered { Button("退出团队账号") { team.logout() } }
             }
@@ -865,7 +908,7 @@ struct ExpandedIslandView: View {
                             Text("Quota")
                                 .font(.system(size: 18, weight: .semibold))
                         }
-                        Text(connectionSubtitle)
+                        Text(connectionSubtitle).lineLimit(1).minimumScaleFactor(0.72)
                             .font(.system(size: 9, weight: .medium, design: .rounded))
                             .foregroundStyle(.white.opacity(0.43))
                     }
@@ -1275,7 +1318,7 @@ struct QuotaRow: View {
             HStack {
                 Text(window.usedLabel)
                 Spacer()
-                Text(window.team ? "个人上限 33.33%" : "总量 100%")
+                Text(window.team ? "个人上限 " + weeklyShare(100,size:window.poolSize) : "总量 100%")
             }
             .font(.system(size: 10))
             .foregroundStyle(.white.opacity(0.52))
