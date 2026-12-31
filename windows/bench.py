@@ -3,9 +3,18 @@ import statistics
 import time
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from main import QApplication, Island
+from main import QApplication, Island, host_running
+
+class Meter(Island):
+    paints = 0
+
+    def paintEvent(self, event):
+        self.paints += 1
+        super().paintEvent(event)
+
+print("HOST", host_running(), flush=True)
 app = QApplication([])
-widget = Island(demo=True)
+widget = Meter(demo=True)
 widget.show()
 QTest.qWait(300)
 area = widget.screen().availableGeometry()
@@ -39,6 +48,27 @@ for expanded in (False,True):
         start=time.perf_counter()
         widget.repaint()
         samples.append((time.perf_counter()-start)*1000)
+    for motion in (True, False):
+        widget.set_motion(motion)
+        QTest.qWait(200)
+        widget.paints = 0
+        cpu = time.process_time()
+        QTest.qWait(3000)
+        print("IDLE", expanded, motion, widget.paints, round((time.process_time()-cpu)*1000), flush=True)
+        assert widget.paints > 5 if motion else widget.paints <= 2
+    widget.set_motion(True)
+    QTest.mousePress(widget, Qt.LeftButton, pos=QPoint(60,20))
+    assert not widget.animation.isActive()
+    delays = []
+    for i in range(100):
+        start = time.perf_counter()
+        QTest.mouseMove(widget, QPoint(65 if i < 50 else 55,20))
+        app.processEvents()
+        delays.append((time.perf_counter()-start)*1000)
+    QTest.mouseRelease(widget, Qt.LeftButton, pos=QPoint(60,20))
+    assert widget.animation.isActive()
+    print("DRAG p95_ms", sorted(delays)[94], flush=True)
+    widget.set_motion(False)
     beat=QTimer()
     beat.setTimerType(Qt.PreciseTimer)
     points=[]

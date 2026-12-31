@@ -6,11 +6,12 @@ from pathlib import Path
 import queue
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import time
 import ctypes
 import psutil
-from PySide6.QtCore import Qt, QTimer, QRectF, QPoint, QPointF, QStandardPaths
+from PySide6.QtCore import Qt, QSettings, QTimer, QRectF, QPoint, QPointF, QStandardPaths
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
@@ -129,18 +130,12 @@ class Worker(threading.Thread):
 
 
 def host_running():
-    desktop_pids = set()
-    for process in psutil.process_iter(['name', 'exe']):
-        try:
-            # Desktop UI processes only; never count the child CLI app-server.
-            identity = process.info['name'], process.info['exe']
-            if is_host_process(*identity) and is_host_process(*identity, process.cmdline()):
-                desktop_pids.add(process.pid)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    if not desktop_pids or os.name != 'nt':
-        return bool(desktop_pids)
+    if os.name != 'nt':
+        return any(is_host_process(p.info['name'], p.info['exe'], p.info['cmdline'])
+                   for p in psutil.process_iter(['name', 'exe', 'cmdline']))
 
+    # Enumerate visible windows first. Avoid walking every background process.
+    checked = set()
     # Match the user's visible desktop state: minimized/hidden ChatGPT should
     # hide Quota, while a restored window should reveal it within the next tick.
     visible = ctypes.c_bool(False)
@@ -148,13 +143,21 @@ def host_running():
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def inspect(hwnd, _):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd) or not user32.GetWindowTextLengthW(hwnd):
+            return True
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        title_length = user32.GetWindowTextLengthW(hwnd)
-        if (pid.value in desktop_pids and user32.IsWindowVisible(hwnd)
-                and not user32.IsIconic(hwnd) and title_length > 0):
-            visible.value = True
-            return False
+        if not pid.value or pid.value in checked:
+            return True
+        checked.add(pid.value)
+        try:
+            process = psutil.Process(pid.value)
+            name = process.name()
+            if is_host_process(name) and is_host_process(name, command_line=process.cmdline()):
+                visible.value = True
+                return False
+        except psutil.Error:
+            pass
         return True
 
     user32.EnumWindows(callback_type(inspect), 0)
@@ -252,7 +255,10 @@ class Island(QWidget):
         self.force_visible_until = 0
         self.hovered_control = None
         self.setMouseTracking(True)
-        self.motion = True
+        self.settings = QSettings('Quota', 'Quota')
+        self.motion = False if demo else self.settings.value('motion', False, type=bool)
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.countdown = None
         self.snapshot = None
         self.message = '正在连接…'
         self.drag_origin = None
@@ -273,10 +279,14 @@ class Island(QWidget):
         QApplication.instance().screenRemoved.connect(self.reposition)
         self.probes = queue.Queue()
         self.probing = False
-        self.last_second = 0
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(40)
+        self.timer.start(250)
+        self.animation = QTimer(self)
+        self.animation.setInterval(65)
+        self.animation.timeout.connect(self.update)
+        QTimer.singleShot(0, self.tick)
         self.last_sync = 0
         pix = QPixmap(32, 32)
         pix.fill(QColor('#163426'))
@@ -291,9 +301,10 @@ class Island(QWidget):
         menu.addAction('刷新额度', self.refresh)
         motion = menu.addAction('动态效果')
         motion.setCheckable(True)
-        motion.setChecked(True)
+        motion.setChecked(self.motion)
         motion.toggled.connect(self.set_motion)
         menu.addAction('退出', self.quit)
+        self.menu = menu
         self.tray.setContextMenu(menu)
         self.tray.show()
         if demo:
@@ -321,7 +332,25 @@ class Island(QWidget):
 
     def set_motion(self, enabled):
         self.motion = enabled
+        if not self.demo:
+            self.settings.setValue('motion', enabled)
+        self.sync_animation()
         self.update()
+
+    def sync_animation(self):
+        if self.motion and self.isVisible() and self.drag_origin is None:
+            self.animation.start()
+        else:
+            self.animation.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_animation()
+
+    def hideEvent(self, event):
+        self.animation.stop()
+        self.drag_origin = None
+        super().hideEvent(event)
 
     def reveal(self):
         """Bring the existing instance into the user's current desktop session."""
@@ -336,6 +365,7 @@ class Island(QWidget):
     def refresh(self):
         if not self.demo and not self.busy:
             self.busy = True
+            self.update()
             self.last_read = time.time()
             self.worker.commands.put((self.worker.generation, 'read', None))
 
@@ -347,11 +377,11 @@ class Island(QWidget):
 
     def tick(self):
         now = time.time()
-        dirty = not self.events.empty()
+        dirty = False
         if not self.demo and not self.probing and now-self.last_sync >= 2:
             self.last_sync = now
             self.probing = True
-            threading.Thread(target=self.probe, daemon=True).start()
+            self.pool.submit(self.probe)
         result = None
         if not self.probes.empty():
             result = self.probes.get_nowait()
@@ -361,6 +391,7 @@ class Island(QWidget):
             should_show = running or os.environ.get('QUOTANOOK_ALWAYS_SHOW') == '1' or now < self.force_visible_until
             current = (should_show, stamp)
             if current != self.state:
+                dirty = True
                 self.state = current
                 self.worker.generation += 1
                 self.snapshot = None
@@ -387,10 +418,14 @@ class Island(QWidget):
                 if kind == 'error':
                     self.snapshot = None
                     self.busy = False
-        if self.isVisible() and (dirty or (not self.drag_origin and
-                (self.motion or (self.expanded and int(now) != self.last_second)))):
+        if self.isVisible() and self.expanded and not self.motion:
+            minutes = tuple(max(0, int(w['reset']-now))//60
+                            for w in (self.snapshot or {}).get('windows', [])[:2])
+            if minutes != self.countdown:
+                self.countdown = minutes
+                dirty = True
+        if dirty and self.isVisible():
             self.update()
-        self.last_second = int(now)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -514,6 +549,7 @@ class Island(QWidget):
     def mousePressEvent(self,event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_origin=(event.globalPosition().toPoint(),self.pos())
+            self.animation.stop()
             self.dragged=False
 
     def mouseMoveEvent(self,event):
@@ -538,6 +574,7 @@ class Island(QWidget):
 
     def mouseReleaseEvent(self,event):
         self.drag_origin=None
+        self.sync_animation()
         if self.dragged or event.button()!=Qt.MouseButton.LeftButton:
             return
         x,y=event.position().x(),event.position().y()
@@ -562,6 +599,7 @@ class Island(QWidget):
             request = dict(data)
             request['selected_credit'] = dialog.selected
             self.busy=True
+            self.update()
             self.worker.commands.put((self.worker.generation,'reset',request))
 
     def quit(self):

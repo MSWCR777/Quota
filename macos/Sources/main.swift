@@ -468,6 +468,7 @@ final class IslandPresentation: ObservableObject {
 }
 
 struct IslandRootView: View {
+    @AppStorage("quotaMotion") private var motion = false
     @ObservedObject var store: QuotaStore
     @ObservedObject var presentation: IslandPresentation
     let toggle: () -> Void
@@ -491,6 +492,9 @@ struct IslandRootView: View {
                     dragEnded: dragEnded
                 )
             }
+        }
+        .contextMenu {
+            Button(motion ? "关闭动态效果" : "开启动效") { motion.toggle() }
         }
     }
 }
@@ -598,15 +602,16 @@ struct CompactQuotaMetric: View {
 
 /// Decorative only: never changes the quota fill geometry or intercepts input.
 struct IslandAtmosphere: View {
+    @AppStorage("quotaMotion") private var motion = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             Color(red: 0.018, green: 0.033, blue: 0.025)
             LinearGradient(colors: [Color(red: 0.09, green: 0.20, blue: 0.14).opacity(0.78), Color(red: 0.025, green: 0.050, blue: 0.038), Color(red: 0.07, green: 0.14, blue: 0.10).opacity(0.62)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion || !motion)) { timeline in
                 Canvas { context, size in
-                    let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+                    let time = (reduceMotion || !motion) ? 0 : timeline.date.timeIntervalSinceReferenceDate
 
                     let drift = (sin(time * 0.27) + 1) / 2
                     let glowCenter = CGPoint(x: size.width * (0.12 + drift * 0.68), y: size.height * (0.10 + 0.12 * cos(time * 0.31)))
@@ -644,6 +649,7 @@ struct IslandAtmosphere: View {
 }
 
 struct TotalQuotaBar: View {
+    @AppStorage("quotaMotion") private var motion = false
     let used: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -653,8 +659,8 @@ struct TotalQuotaBar: View {
                 Rectangle().fill(Color(white: 0.25))
                 Rectangle().fill(LinearGradient(colors: [Color(red: 0.28, green: 0.68, blue: 0.47), Color(red: 0.43, green: 0.81, blue: 0.59), Color(red: 0.72, green: 0.91, blue: 0.75)], startPoint: .leading, endPoint: .trailing))
                     .overlay {
-                        if !reduceMotion {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                        if motion && !reduceMotion {
+                            TimelineView(.animation(minimumInterval: 1.0 / 15)) { context in
                                 let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5) / 5
                                 LinearGradient(colors: [.clear, .white.opacity(0.65), .clear], startPoint: .leading, endPoint: .trailing)
                                     .frame(width: 28)
