@@ -497,10 +497,18 @@ struct IslandRootView: View {
             }
         }
         .contextMenu {
+            Picker("使用模式", selection: Binding(get: { team.active }, set: { enabled in
+                if enabled { team.toggle(store) } else { team.personal() }
+            })) {
+                Text("个人模式").tag(false)
+                Text("团队模式").tag(true)
+            }.pickerStyle(.inline)
             if !team.status.isEmpty { Text(team.status) }
-            Button(team.status.isEmpty ? "团队模式…（可选）" : "退出团队 · 恢复个人模式") {
-                team.toggle(store)
+            if team.active, team.report?.members != nil {
+                Button("查看三人用量") { team.showMembers() }
             }
+            if team.remembered { Button("退出团队账号") { team.logout() } }
+            Divider()
             Button(motion ? "关闭动态效果" : "开启动效") { motion.toggle() }
         }
     }
@@ -1408,7 +1416,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let running = host != nil
         let visible = host.map(hasVisibleWindow) ?? false
         let action = syncState.update(running: running, stamp: currentCredentialStamp())
-        if case .reload = action { TeamMode.shared.stop() }
+        if case .reload = action { TeamMode.shared.personal() }
+        if running, let store { TeamMode.shared.resumeIfNeeded(store) }
         switch action {
         case .start, .reload:
             store?.start()

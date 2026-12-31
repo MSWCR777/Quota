@@ -1,6 +1,55 @@
 import AppKit
 import Foundation
 import CryptoKit
+import Security
+
+struct SavedTeam: Codable {
+    let project: String
+    let key: String
+    let refresh: String
+    let account: String?
+}
+
+struct TeamVault {
+    var service = "io.github.mswcr777.quota.team-v1"
+    private var query: [String:Any] {
+        [kSecClass as String:kSecClassGenericPassword,
+         kSecAttrService as String:service,kSecAttrAccount as String:"current"]
+    }
+    func read() throws -> SavedTeam? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let code = SecItemCopyMatching(q as CFDictionary,&item)
+        if code == errSecItemNotFound { return nil }
+        guard code == errSecSuccess, let data = item as? Data else { throw TeamError.storage }
+        return try JSONDecoder().decode(SavedTeam.self,from:data)
+    }
+    func save(_ value: SavedTeam) throws {
+        let change = [kSecValueData as String:try JSONEncoder().encode(value)]
+        var code = SecItemUpdate(query as CFDictionary,change as CFDictionary)
+        if code == errSecItemNotFound {
+            var add = query
+            add[kSecValueData as String] = change[kSecValueData as String]
+            code = SecItemAdd(add as CFDictionary,nil)
+        }
+        guard code == errSecSuccess else { throw TeamError.storage }
+    }
+    func forget() throws {
+        let code = SecItemDelete(query as CFDictionary)
+        guard code == errSecSuccess || code == errSecItemNotFound else { throw TeamError.storage }
+    }
+}
+
+enum TeamError: Error { case storage, expired }
+struct TeamMember: Decodable {
+    let label: String
+    let mine: Bool
+    let tokens: Int
+    let remaining: Double
+    let synced: Double?
+}
+
 
 struct TeamPreset: Decodable {
     let project: String
@@ -16,6 +65,7 @@ struct TeamPreset: Decodable {
 }
 
 struct TeamReport: Decodable {
+    let members: [TeamMember]?
     let name: String
     let remaining: Double
     let tokens: Int
@@ -91,7 +141,17 @@ private actor TeamClient {
     var expiry = Date.distantPast
     var usage = LocalUsage()
     let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
-    init(_ project: String, _ key: String) { self.project = project; self.key = key }
+    let account: String?
+    init(_ project: String, _ key: String, _ refresh: String, _ account: String?) {
+        self.project = project; self.key = key; self.refresh = refresh; self.account = account
+    }
+    func persist() async throws {
+        let value = SavedTeam(project:project,key:key,refresh:refresh,account:account)
+        try await MainActor.run {
+            try Task.checkCancellation()
+            try TeamVault().save(value)
+        }
+    }
     deinit { session.invalidateAndCancel() }
 
     func post(_ path: String, _ body: [String: Any]) async throws -> Data {
@@ -103,6 +163,8 @@ private actor TeamClient {
         if path.hasPrefix("/rest/") { req.setValue("Bearer "+access, forHTTPHeaderField: "Authorization") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data,response) = try await session.data(for: req)
+        if path.hasPrefix("/auth/"), let http = response as? HTTPURLResponse,
+           [400,401,403].contains(http.statusCode) { throw TeamError.expired }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
     }
@@ -115,6 +177,7 @@ private actor TeamClient {
                   let token = obj["access_token"] as? String, let next = obj["refresh_token"] as? String,
                   let ttl = obj["expires_in"] as? Double else { throw URLError(.cannotParseResponse) }
             access = token; refresh = next; expiry = Date().addingTimeInterval(ttl-90)
+            if login == nil { try await persist() }
         }
         let end = Int(week.resetsAt.timeIntervalSince1970)
         func report(_ day: String, _ n: Int) async throws -> TeamReport {
@@ -124,6 +187,7 @@ private actor TeamClient {
         }
         if login != nil {
             _ = try await report(String(ISO8601DateFormatter().string(from: Date()).prefix(10)), 0)
+            try await persist()
             usage.started = Date()
         }
         let home = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory()+"/.codex"
@@ -144,12 +208,93 @@ final class TeamMode: ObservableObject {
     private var deadline: Date?
     private var level = 0
 
+    @Published var active = UserDefaults.standard.bool(forKey: "teamActive")
+    @Published var remembered = UserDefaults.standard.bool(forKey: "teamRemembered")
+    private let vault = TeamVault()
+    private var account: String?
+    private var panel: NSAlert?
+
+    func personal() {
+        stop()
+        active = false
+        UserDefaults.standard.set(false,forKey:"teamActive")
+    }
+
+    func logout() {
+        personal()
+        do { try vault.forget() }
+        catch { alert("未能清除钥匙串中的团队登录，请重试"); return }
+        remembered = false
+        UserDefaults.standard.set(false,forKey:"teamRemembered")
+    }
+
+    func showMembers() {
+        guard let members = report?.members else { return }
+        let box = NSAlert()
+        box.messageText = "本周团队用量"
+        box.informativeText = "每人占周额度的三分之一。剩余比例按个人份额估算。"
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.frame = NSRect(x:0,y:0,width:370,height:CGFloat(members.count*78))
+        for member in members {
+            let title = NSTextField(labelWithString:member.label + (member.mine ? "  ·  我" : ""))
+            title.font = .boldSystemFont(ofSize:14)
+            title.lineBreakMode = .byTruncatingMiddle
+            title.widthAnchor.constraint(equalToConstant:366).isActive = true
+            stack.addArrangedSubview(title)
+            var subtitle = "本周尚未同步"
+            if let time = member.synced {
+                let stamp = DateFormatter.localizedString(from:Date(timeIntervalSince1970:time),dateStyle:.short,timeStyle:.short)
+                subtitle = "\(member.tokens.formatted()) Tokens    ·    个人估算剩余 \(percent(member.remaining))\n最近同步  \(stamp)"
+            }
+            let detail = NSTextField(labelWithString:subtitle)
+            detail.maximumNumberOfLines = 2
+            detail.textColor = .secondaryLabelColor
+            stack.addArrangedSubview(detail)
+            stack.setCustomSpacing(15, after:detail)
+        }
+        box.accessoryView = stack
+        box.window.level = .popUpMenu
+        box.addButton(withTitle:"关闭")
+        panel = box
+        box.runModal()
+        panel = nil
+    }
+
+    func resumeIfNeeded(_ store: QuotaStore) {
+        guard active, let snapshot = store.snapshot else { return }
+        if task != nil {
+            if account != snapshot.accountID { personal() }
+            return
+        }
+        guard let week = snapshot.secondary, week.durationMinutes == 10080, week.resetsAt > Date() else { return }
+        resume(store)
+    }
+
+    private func resume(_ store: QuotaStore) {
+        do {
+            guard let saved = try vault.read() else { logout(); return }
+            guard saved.account == store.snapshot?.accountID else {
+                personal()
+                alert("Codex 账号已变化，请退出团队账号再登录")
+                return
+            }
+            start(store,client:TeamClient(saved.project,saved.key,saved.refresh,saved.account),credentials:nil)
+        } catch {
+            personal()
+            alert("无法读取钥匙串，请允许访问或退出团队账号重新登录")
+        }
+    }
+
     func estimate(_ window: QuotaWindow) -> QuotaWindow? {
         guard let report, window.durationMinutes == 10080, window.resetsAt == deadline else { return nil }
         return QuotaWindow(usedPercent: 100-report.remaining, durationMinutes: 10080, resetsAt: window.resetsAt)
     }
 
     func stop() {
+        if panel != nil { NSApp.abortModal() }
         task?.cancel(); task = nil; report = nil; status = ""; level = 0; deadline = nil
     }
 
@@ -161,9 +306,10 @@ final class TeamMode: ObservableObject {
     }
 
     func toggle(_ store: QuotaStore) {
-        if task != nil { stop(); return }
+        if task != nil { return }
         guard let first = store.snapshot?.secondary, first.durationMinutes == 10080, first.resetsAt > Date()
         else { alert("请先连接 Codex 并等待周额度返回"); return }
+        if remembered { resume(store); return }
         var saved = TeamPreset.load()
         let fields: [NSTextField] = [NSTextField(), NSTextField(), NSTextField(), NSSecureTextField()]
         for (field,title) in zip(fields,["Supabase 项目 ID（20 位）","sb_publishable_…","团队邮箱","团队密码（请勿使用 GPT 密码）"]) {
@@ -175,7 +321,7 @@ final class TeamMode: ObservableObject {
             let box = NSAlert()
             box.messageText = saved == nil ? "团队登录 · 自定义项目" : "Quota-Team · 团队登录"
             box.informativeText = (saved.map { $0.project + "\n" } ?? "") +
-                "登录后同步本机 Token 数、周用量和重置时间。仅估算和提醒，请使用独立团队密码。"
+                "登录后同步本机 Token 数、周用量和重置时间。团队成员可查看彼此邮箱和汇总用量。钥匙串将记住登录。"
             let visible = saved == nil ? fields : Array(fields.suffix(2))
             let stack = NSStackView(views: visible)
             stack.orientation = .vertical
@@ -202,18 +348,29 @@ final class TeamMode: ObservableObject {
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
               !fields[2].stringValue.isEmpty, !fields[3].stringValue.isEmpty
         else { alert("请检查团队登录信息"); return }
-        let client = TeamClient(project,key)
-        var login: [String:String]? = ["email":fields[2].stringValue,"password":fields[3].stringValue]
+        start(store,client:TeamClient(project,key,"",store.snapshot?.accountID),
+              credentials:["email":fields[2].stringValue,"password":fields[3].stringValue])
+    }
+
+    private func start(_ store: QuotaStore, client: TeamClient, credentials: [String:String]?) {
+        account = store.snapshot?.accountID
+        active = true
+        var login = credentials
         status = "正在登录…"
         let stamp = store.snapshot?.authStamp
         task = Task {
             while !Task.isCancelled {
-                guard stamp == currentCredentialStamp() else { stop(); return }
+                guard stamp == currentCredentialStamp() else { personal(); return }
                 if let week = store.snapshot?.secondary, week.durationMinutes == 10080, week.resetsAt > Date() {
                     if deadline != week.resetsAt { deadline = week.resetsAt; report = nil; level = 0 }
                     do {
                         let data = try await client.sync(week, login: login)
                         guard !Task.isCancelled else { return }
+                        if !remembered || !UserDefaults.standard.bool(forKey:"teamActive") {
+                            remembered = true
+                            UserDefaults.standard.set(true,forKey:"teamRemembered")
+                            UserDefaults.standard.set(true,forKey:"teamActive")
+                        }
                         login = nil
                         report = data
                         status = "\(data.name) · 估算剩余 \(percent(data.remaining)) · \(data.tokens) tokens"
@@ -222,7 +379,13 @@ final class TeamMode: ObservableObject {
                         level = next
                     } catch {
                         guard !Task.isCancelled else { return }
-                        if login != nil { stop(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
+                        if case TeamError.expired = error {
+                            logout(); alert("登录已失效或密码错误，请重新登录"); return
+                        }
+                        if case TeamError.storage = error {
+                            personal(); alert("无法保存钥匙串登录，请允许访问后重试"); return
+                        }
+                        if login != nil { personal(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
                         report = nil; status = "同步失败 · 自动重试或退出后重新登录"
                     }
                 }

@@ -15,14 +15,15 @@ def load():
         if exc.winerror == 1168:
             return None
         raise
-    return json.loads(item['CredentialBlob'].decode('utf-8'))
+    blob = item['CredentialBlob']
+    return json.loads(blob.decode('utf-16-le') if isinstance(blob, bytes) else blob)
 
 
 def save(team):
     data = dict(project=team.project, key=team.key, refresh=team.refresh, account=team.account)
     win32cred.CredWrite(dict(Type=win32cred.CRED_TYPE_GENERIC, TargetName=TARGET,
         UserName='Quota', Persist=win32cred.CRED_PERSIST_LOCAL_MACHINE,
-        CredentialBlob=json.dumps(data).encode('utf-8')), 0)
+        CredentialBlob=json.dumps(data)), 0)
 
 
 def forget():

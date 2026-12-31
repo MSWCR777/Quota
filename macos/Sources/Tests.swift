@@ -81,6 +81,18 @@ enum IslandTests {
         let store = QuotaStore()
         let controller = IslandWindowController(store: store)
         precondition(TeamMode.shared.status.isEmpty)
+        if ProcessInfo.processInfo.environment["QUOTA_TEST_VAULT"] == "1" {
+            let vault = TeamVault(service:"Quota.Test."+UUID().uuidString)
+            for value in ["first","second"] {
+                try! vault.save(SavedTeam(project:"test",key:"test",refresh:value,account:nil))
+                let item = try! vault.read()
+                precondition(item?.refresh == value)
+            }
+            try! vault.forget()
+            let cleared = try! vault.read()
+            precondition(cleared == nil)
+            print("PASS: isolated Keychain save, rotation and removal")
+        }
         if Bundle.main.url(forResource: "QuotaTeam", withExtension: "json") != nil {
             precondition(TeamPreset.load() != nil)
             print("PASS: verified team preset")
