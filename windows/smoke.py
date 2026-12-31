@@ -35,7 +35,7 @@ assert expanded_a != expanded_b, 'animated expanded background did not change'
 assert island.snapshot['windows'][0]['remaining']==80
 assert island.team is None and not island.team_info.isVisible()
 from team import Team
-from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton
+from PySide6.QtWidgets import QProgressBar, QLineEdit, QPushButton
 def inspect_login(dialog):
     assert len([f for f in dialog.findChildren(QLineEdit) if not f.isHidden()]) == 2
     next(b for b in dialog.findChildren(QPushButton) if '其他项目' in b.text()).click()
@@ -52,6 +52,20 @@ with patch('main.preset',return_value=('a'*20,'sb_publishable_test')):
     island.bind_scope(None)
 assert island.team is None
 island.team = Team("a"*20, "sb_publishable_test")
+island.members = [dict(label=f'user{i}@example.com', mine=i==0, tokens=12345,
+                       remaining=value, synced=1700000000) for i,value in enumerate((100,25,0))]
+island.logout_action.setVisible(True)
+island.modes()
+app.processEvents()
+bars = island.page.findChildren(QProgressBar)
+assert [b.value() for b in bars] == [10000,2500,0]
+assert all(b.isVisible() and b.width()>200 for b in bars)
+assert island.page.minimumSizeHint().height() <= island.page.height()
+island.members[2]['synced'] = None
+island.modes()
+assert len(island.page.findChildren(QProgressBar)) == 2
+island.close_modes()
+island.logout_action.setVisible(False)
 island.team.deadline = int(island.week()["reset"])
 assert not island.grab().isNull()
 island.result_deadline = island.team.deadline

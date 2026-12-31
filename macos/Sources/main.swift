@@ -726,6 +726,42 @@ struct TotalQuotaBar: View {
     }
 }
 
+struct MemberBalanceRow: View {
+    let member: TeamMember
+    private var tint: Color {
+        member.remaining <= 10 ? .red : member.remaining <= 30 ? .orange : .mint
+    }
+
+    var body: some View {
+        VStack(alignment:.leading, spacing:4) {
+            HStack(spacing:5) {
+                Text(member.label).bold().lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help(member.label)
+                if member.mine { Text("我").foregroundStyle(.mint) }
+                Spacer(minLength:0)
+                if member.synced != nil {
+                    Text(weeklyShare(member.remaining)).bold().monospacedDigit().foregroundStyle(tint)
+                }
+            }
+            if let stamp = member.synced {
+                GeometryReader { geo in
+                    Capsule().fill(.white.opacity(0.13))
+                        .overlay(alignment:.leading) {
+                            Capsule().fill(tint)
+                                .frame(width:geo.size.width * min(100,max(0,member.remaining)) / 100)
+                        }
+                }.frame(height:5).accessibilityHidden(true)
+                HStack {
+                    Text("\(member.tokens.formatted()) Tokens")
+                    Spacer()
+                    Text("同步 " + DateFormatter.localizedString(from:Date(timeIntervalSince1970:stamp),dateStyle:.short,timeStyle:.short))
+                }.font(.system(size:10)).foregroundStyle(.white.opacity(0.68))
+            } else { Text("本周尚未同步").foregroundStyle(.secondary) }
+        }.padding(.horizontal,8).padding(.vertical,4)
+        .background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+    }
+}
+
 struct ModePage: View {
     @ObservedObject var team: TeamMode
     @ObservedObject var store: QuotaStore
@@ -756,19 +792,17 @@ struct ModePage: View {
             }
             if team.active {
                 Text(team.status).lineLimit(1).minimumScaleFactor(0.7)
-                ScrollView {
-                    ForEach(Array((team.report?.members ?? []).enumerated()), id: \.offset) { _, m in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(m.label + (m.mine ? " · 我" : "")).bold().textSelection(.enabled)
-                            if let stamp = m.synced {
-                                Text("\(m.tokens.formatted()) Tokens · 估算剩余 \(weeklyShare(m.remaining)) · " +
-                                    DateFormatter.localizedString(from: Date(timeIntervalSince1970:stamp),dateStyle:.short,timeStyle:.short))
-                                    .font(.system(size:10)).foregroundStyle(.mint)
-                            } else { Text("本周尚未同步") }
-                        }.frame(maxWidth:.infinity, alignment:.leading).padding(7)
-                        .background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+                if let members = team.report?.members, !members.isEmpty {
+                    Text("本周估算剩余 · 满条 = 周总额的 33.33%")
+                        .font(.system(size:10)).foregroundStyle(.secondary)
+                    ScrollView {
+                        VStack(spacing: 5) {
+                            ForEach(Array(members.enumerated()), id: \.offset) { _, member in
+                                MemberBalanceRow(member:member)
+                            }
+                        }
                     }
-                }
+                } else { Spacer() }
             } else if joining {
                 Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
                 if custom || Self.preset == nil {

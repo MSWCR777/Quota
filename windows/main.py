@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt, QSettings, QTimer, QRectF, QPoint, QPointF, QStan
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
-    QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup)
+    QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup, QProgressBar)
 from team import Team, preset, weekly_share, display_window
 import team_store
 from core import read_scoped_snapshot, Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
@@ -455,19 +455,45 @@ class Island(QWidget):
             status.setTextFormat(Qt.PlainText)
             status.setWordWrap(True)
             form.addWidget(status)
+            if self.members:
+                form.addWidget(QLabel('本周估算剩余 · 满条 = 周总额的 33.33%'))
             for m in self.members:
+                card = QFrame()
+                card.setStyleSheet('QFrame#member {background:#1d312c;border-radius:8px}')
+                card.setObjectName('member')
+                box = QVBoxLayout(card)
+                box.setContentsMargins(8,4,8,4)
+                box.setSpacing(3)
+                top = QHBoxLayout()
+                box.addLayout(top)
                 label = QLabel(m['label'] + (' · 我' if m['mine'] else ''))
                 label.setTextFormat(Qt.PlainText)
-                label.setWordWrap(True)
+                label.setToolTip(m['label'])
+                label.setMinimumWidth(0)
                 label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                form.addWidget(label)
+                top.addWidget(label,1)
                 detail = '本周尚未同步'
-                if m['synced']:
+                if m['synced'] is not None:
+                    balance = min(100, max(0, m['remaining']))
+                    color = '#ff7676' if balance <= 10 else '#ffb754' if balance <= 30 else '#72e7be'
+                    amount = QLabel(weekly_share(balance))
+                    amount.setStyleSheet(f'color:{color};font-weight:600')
+                    top.addWidget(amount)
+                    bar = QProgressBar()
+                    bar.setRange(0,10000)
+                    bar.setValue(round(balance*100))
+                    bar.setAccessibleName(m['label'] + ' 个人份额剩余比例')
+                    bar.setTextVisible(False)
+                    bar.setFixedHeight(5)
+                    bar.setStyleSheet('QProgressBar{border:none;border-radius:2px;background:#374c46}'
+                                      'QProgressBar::chunk{border-radius:2px;background:'+color+'}')
+                    box.addWidget(bar)
                     stamp = time.strftime('%m-%d %H:%M', time.localtime(m['synced']))
-                    detail = f"{m['tokens']:,} Tokens · 估算剩余 {weekly_share(m['remaining'])} · {stamp}"
+                    detail = f"{m['tokens']:,} Tokens    ·    同步 {stamp}"
                 info = QLabel(detail)
-                info.setStyleSheet('font-size:11px;color:#84e6bf')
-                form.addWidget(info)
+                info.setStyleSheet('font-size:10px;color:#bbc9c5')
+                box.addWidget(info)
+                form.addWidget(card)
         else:
             form.addStretch()
             note = QLabel('个人模式 · 显示官方总额度\n\n团队模式下每人最多分配周总额的 33.33%，可查看三人的估算余量和同步时间。')
