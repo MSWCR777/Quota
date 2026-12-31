@@ -797,7 +797,11 @@ struct ModePage: View {
                     }
                 } else { Spacer() }
             } else {
-                if !team.status.isEmpty { Text(team.status).foregroundStyle(.orange) }
+                if !team.status.isEmpty {
+                    Text(team.status).font(.system(size:11,weight:.medium))
+                        .foregroundStyle(.orange).lineLimit(2).minimumScaleFactor(0.85)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }
                 Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
                 if custom || Self.preset == nil {
                     TextField("Supabase 项目 ID", text:$project).focused($loginFocus, equals:.project)
@@ -807,7 +811,7 @@ struct ModePage: View {
                     .onAppear {
                         DispatchQueue.main.async {
                             guard !team.active, loginFocus == nil else { return }
-                            loginFocus = Self.preset == nil ? .project : .email
+                            loginFocus = !email.isEmpty ? .password : (Self.preset == nil ? .project : .email)
                         }
                     }
                     .onSubmit { loginFocus = .password }
@@ -867,9 +871,9 @@ struct ExpandedIslandView: View {
                     }
                     Spacer()
                     HStack(spacing:5) {
-                        Text("个人").opacity(team.active || joining ? 0.55 : 1)
+                        Text("个人").opacity(team.active || joining || team.retryLogin ? 0.55 : 1)
                         Toggle("团队模式", isOn: Binding(
-                            get: { team.active || joining },
+                            get: { team.active || joining || team.retryLogin },
                             set: { enabled in
                                 if enabled {
                                     if team.remembered { team.toggle(store) }
@@ -880,7 +884,7 @@ struct ExpandedIslandView: View {
                                 }
                             }
                         )).labelsHidden().toggleStyle(.switch).tint(.mint)
-                        Text("团队").opacity(team.active || joining ? 1 : 0.55)
+                        Text("团队").opacity(team.active || joining || team.retryLogin ? 1 : 0.55)
                     }.font(.system(size:12,weight:.medium)).fixedSize()
                     Button(action: { store.refresh() }) {
                         Image(systemName: "arrow.clockwise")
@@ -909,7 +913,7 @@ struct ExpandedIslandView: View {
                         Text("正在确认账号，确认后自动打开团队页面").font(.system(size:13))
                         Button("重试") { store.refresh() }
                     }.frame(height:180)
-                } else if team.active || joining {
+                } else if team.active || joining || team.retryLogin {
                     ModePage(team:team, store:store).id(store.snapshot?.scope)
                 } else {
                 if let snapshot = store.snapshot {

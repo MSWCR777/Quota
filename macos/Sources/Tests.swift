@@ -88,6 +88,13 @@ enum IslandTests {
         let prefs = UserDefaults(suiteName:suite)!
         defer { prefs.removePersistentDomain(forName:suite) }
         let mode = TeamMode(defaults:prefs)
+        let mismatch = teamResponseError(Data(#"{"message":"Weekly reset mismatch"}"#.utf8),code:400,auth:false)
+        mode.loginFailure(teamFailure(mismatch))
+        precondition(mode.retryLogin && !mode.active && mode.status.contains("周重置时间"))
+        mode.personal()
+        precondition(!mode.retryLogin && mode.status.isEmpty)
+        precondition(teamFailure(URLError(.timedOut)).contains("超时"))
+        print("PASS: inline team errors and retry state")
         let a = accountScope("shared","A@example.test")!
         let b = accountScope("shared","B@example.test")!
         precondition(a != b && accountScope(nil,"test") == nil && accountScope("same",nil) == nil)

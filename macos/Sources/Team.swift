@@ -60,7 +60,32 @@ struct TeamVault {
     }
 }
 
-enum TeamError: Error { case storage, expired }
+enum TeamError: Error { case storage, expired, sync(String) }
+
+func teamFailure(_ error: Error) -> String {
+    if case TeamError.sync(let reason) = error { return reason }
+    if let network = error as? URLError {
+        switch network.code {
+        case .timedOut: return "连接超时，请稍后重试"
+        case .cannotParseResponse: return "团队服务返回的数据格式异常"
+        default: return "无法连接团队服务，请检查网络后重试"
+        }
+    }
+    if error is DecodingError { return "团队用量格式异常，请检查服务版本" }
+    return "同步失败，请检查本机用量记录和团队配置"
+}
+
+func teamResponseError(_ data: Data, code: Int, auth: Bool) -> TeamError {
+    let body = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
+    if code == 429 { return .sync("请求过于频繁，请稍后重试") }
+    if auth && [400,401,403].contains(code) { return .expired }
+    switch body?["message"] as? String {
+    case "Weekly reset mismatch": return .sync("周重置时间与团队不一致，请核对当前 GPT 账号")
+    case "Not a team member": return .sync("该邮箱尚未加入团队或成员已停用")
+    case "Invalid sample": return .sync("额度数据或时间无效，请刷新后重试")
+    default: return .sync("团队服务请求失败（HTTP \(code)），请稍后重试")
+    }
+}
 struct TeamMember: Decodable {
     let label: String
     let mine: Bool
@@ -201,9 +226,10 @@ private actor TeamClient {
         if path.hasPrefix("/rest/") { req.setValue("Bearer "+access, forHTTPHeaderField: "Authorization") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data,response) = try await session.data(for: req)
-        if path.hasPrefix("/auth/"), let http = response as? HTTPURLResponse,
-           [400,401,403].contains(http.statusCode) { throw TeamError.expired }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else {
+            throw teamResponseError(data, code:http.statusCode, auth:path.hasPrefix("/auth/"))
+        }
         return data
     }
 
@@ -242,6 +268,7 @@ final class TeamMode: ObservableObject {
     static let shared = TeamMode()
     @Published var report: TeamReport?
     @Published var status = ""
+    @Published private(set) var retryLogin = false
     private var task: Task<Void,Never>?
     private var deadline: Date?
     @Published private(set) var notice = ""
@@ -352,7 +379,7 @@ final class TeamMode: ObservableObject {
             guard let saved = try TeamVault(scope:bound).read() else { personal(); remembered = false; defaults.set(false,forKey:"teamRemembered." + bound); return }
             guard saved.account == bound, bound == store.snapshot?.scope else {
                 personal()
-                alert("Codex 账号已变化，请退出团队账号再登录")
+                loginFailure("Codex 账号已变化，请退出团队账号再登录")
                 return
             }
             start(store,client:TeamClient(saved.project,saved.key,saved.refresh,saved.account),credentials:nil)
@@ -372,30 +399,29 @@ final class TeamMode: ObservableObject {
 
     func stop() {
         temporary = false
+        retryLogin = false
         task?.cancel(); task = nil; report = nil; status = ""; clearNotice(); deadline = nil
     }
 
-    private func alert(_ message: String) {
-        let box = NSAlert()
-        box.messageText = message
-        box.window.level = .popUpMenu
-        box.runModal()
+    func loginFailure(_ message: String) {
+        retryLogin = true
+        status = message
     }
 
     func toggle(_ store: QuotaStore, temporaryLogin: Bool = false, project: String = "", key: String = "", email: String = "", password: String = "") {
         if task != nil { return }
         guard let first = store.snapshot?.secondary, first.durationMinutes == 10080, first.resetsAt > Date()
-        else { alert("请先连接 Codex 并等待周额度返回"); return }
+        else { loginFailure("请先连接 Codex 并等待周额度返回"); return }
         guard let bound, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
-        else { alert("尚未确认 GPT 账号，团队同步已暂停"); return }
+        else { loginFailure("尚未确认 GPT 账号，团队同步已暂停"); return }
         let epoch = revision
         if remembered && !temporaryLogin { resume(store); return }
         guard project.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil,
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
               !email.isEmpty, !password.isEmpty
-        else { alert("请检查团队登录信息"); return }
+        else { loginFailure("请检查团队登录信息"); return }
         guard revision == epoch, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
-        else { alert("账号已变化，请重新登录"); return }
+        else { loginFailure("账号已变化，请重新登录"); return }
         if temporaryLogin { personal() }
         start(store,client:TeamClient(project,key,"",bound,temporary:temporaryLogin),
               credentials:["email":email,"password":password])
@@ -403,6 +429,7 @@ final class TeamMode: ObservableObject {
 
     private func start(_ store: QuotaStore, client: TeamClient, credentials: [String:String]?) {
         guard let scope = bound, scope == store.snapshot?.scope else { return }
+        retryLogin = false
         temporary = client.temporary
         active = true
         var login = credentials
@@ -433,11 +460,11 @@ final class TeamMode: ObservableObject {
                     } catch {
                         guard !Task.isCancelled else { return }
                         if case TeamError.expired = error {
-                            if temporary { personal() } else { logout() }
-                            alert("登录已失效或密码错误，请重新登录"); return
+                            if temporary || login != nil { personal() } else { logout() }
+                            loginFailure("登录已失效或密码错误，请重新登录"); return
                         }
-                        if login != nil { personal(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
-                        report = nil; status = "同步失败 · 自动重试或退出后重新登录"
+                        if login != nil { personal(); loginFailure(teamFailure(error)); return }
+                        report = nil; status = teamFailure(error)
                     }
                 }
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
