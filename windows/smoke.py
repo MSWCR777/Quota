@@ -58,6 +58,30 @@ with patch('main.preset',return_value=('a'*20,'sb_publishable_test')):
     island.bind_scope(None)
 assert island.team is None
 island.team = Team("a"*20, "sb_publishable_test")
+from tempfile import TemporaryDirectory
+from PySide6.QtCore import QSettings
+with TemporaryDirectory() as folder:
+    prefs = QSettings(folder + '/test.ini', QSettings.IniFormat)
+    with patch.object(island, 'settings', prefs):
+        def sample(n, reset=1):
+            island.check_balance(n, 'member', reset)
+        sample(25)
+        assert not island.notice
+        sample(10)
+        assert '10%' in island.notice and island.notice_timer.isActive()
+        island.notice_session = None
+        sample(35); sample(9)
+        assert not island.notice
+        sample(0)
+        assert island.notice
+        sample(80,2)
+        assert not island.notice
+        sample(30,2)
+        assert '30%' in island.notice
+        island.notice_timer.stop()
+        island.clear_notice()
+    prefs.sync()
+    del prefs
 island.members = [dict(label=f'user{i}@example.com', mine=i==0, tokens=12345,
                        remaining=value, synced=1700000000) for i,value in enumerate((100,25,0))]
 island.logout_action.setVisible(True)

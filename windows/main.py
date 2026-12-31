@@ -1,4 +1,5 @@
 """Quota Windows desktop edition. Run --demo for a credential-free preview."""
+import hashlib
 import math
 import ntpath
 import os
@@ -373,6 +374,9 @@ class Island(QWidget):
         menu.addAction('刷新额度', self.refresh)
         motion = menu.addAction('动态效果')
         self.page = None
+        self.notice_timer = QTimer(self)
+        self.notice_timer.setSingleShot(True)
+        self.notice_timer.timeout.connect(self.clear_notice)
         self.mode_switch = ModeSwitch(False)
         self.mode_switch.setParent(self)
         self.mode_switch.move(175,16)
@@ -497,7 +501,9 @@ class Island(QWidget):
         if login:
             self.login_form(form, page)
         elif self.team or self.restore_pending:
-            status = QLabel(self.team_info.text())
+            status = QLabel(self.notice or self.team_info.text())
+            if self.notice:
+                status.setStyleSheet("color:#ffb754")
             status.setTextFormat(Qt.PlainText)
             status.setWordWrap(True)
             form.addWidget(status)
@@ -706,9 +712,37 @@ class Island(QWidget):
         self.team_action.setChecked(False)
         self.personal_action.setChecked(True)
         self.team_info.setVisible(False)
-        self.team_level = 0
+        self.notice_timer.stop()
+        self.notice_session = None
+        self.notice = ''
         self.refresh_modes()
         self.update()
+
+    def clear_notice(self):
+        self.notice = ''
+        self.refresh_modes()
+        self.update()
+
+    def check_balance(self, remaining, member, reset):
+        identity = f'{self.scope}:{self.team.project}\0{member.strip().lower()}'
+        key = 'teamNotice/' + hashlib.sha256(identity.encode()).hexdigest()
+        session = (key, reset)
+        level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
+        saved = self.settings.value(key, '', type=str)
+        previous = next((n for n in (1,2,3) if saved == f'{reset}:{n}'), 0)
+        initial = self.notice_session != session
+        if initial:
+            self.notice_timer.stop()
+            self.notice = ''
+            self.notice_session = session
+        if level <= previous:
+            return
+        self.settings.setValue(key, f'{reset}:{level}')
+        if initial:
+            return
+        self.notice = ('本周个人份额预计已用完' if level == 3 else
+                       '个人周份额预计剩余不超过 ' + ('10%' if level == 2 else '30%'))
+        self.notice_timer.start(5000)
 
     def sync_team(self, login=None):
         if not self.team:
@@ -730,12 +764,11 @@ class Island(QWidget):
                     self.settings.setValue('teamRemembered/'+self.scope, True)
                     self.logout_action.setVisible(True)
                 remaining = float(data['remaining'])
-                level = 3 if remaining <= 0 else 2 if remaining <= 10 else 1 if remaining <= 30 else 0
+                if not self.demo:
+                    member = next((m['label'] for m in self.members if m['mine']), data['name'])
+                    self.check_balance(remaining, member, self.request_deadline)
                 self.team_info.setText(f"{data['name']} · 估算剩余 {weekly_share(remaining)} · {data['tokens']} tokens")
                 self.refresh_modes()
-                if level > self.team_level:
-                    self.tray.showMessage('团队周额度提醒', f'个人份额预计剩余 {weekly_share(remaining)}，仅提醒')
-                self.team_level = level
                 self.team_result = remaining
                 self.result_deadline = self.request_deadline
                 self.team_logged_in = True
@@ -760,7 +793,6 @@ class Island(QWidget):
             self.team_info.setText('正在登录团队…')
             self.team_info.setVisible(True)
         if self.team.deadline != int(week['reset']):
-            self.team_level = 0
             self.team_result = None
         self.team_next = time.monotonic() + 60
         self.request_deadline = int(week["reset"])
@@ -987,6 +1019,10 @@ class Island(QWidget):
             if win.get('estimate'):
                 win['amount'] = '待同步' if win['pending'] else weekly_share(win['remaining'])
         if not self.expanded:
+            if self.notice:
+                text(42,25,self.notice,9,'#ffb754')
+                p.end()
+                return
             if not windows:
                 text(45,25,'点击查看连接状态',10)
             for i,win in enumerate(windows[:2]):

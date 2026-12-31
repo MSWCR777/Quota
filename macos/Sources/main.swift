@@ -555,7 +555,10 @@ struct CompactIslandView: View {
         HStack(spacing: 8) {
             GPTLogo(size: 20)
                 .frame(width: 24, height: 24)
-            if let primary = store.snapshot?.primary {
+            if !team.notice.isEmpty {
+                Text(team.notice).font(.system(size:12, weight:.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(.orange)
+            } else if let primary = store.snapshot?.primary {
                 CompactQuotaMetric(window: team.display(primary))
                 Rectangle().fill(.white.opacity(0.16)).frame(width: 0.5, height: 20)
                 if let weekly = store.snapshot?.secondary {
@@ -777,7 +780,9 @@ struct ModePage: View {
     var body: some View {
         VStack(spacing: 8) {
             if team.active {
-                Text(team.status).lineLimit(1).minimumScaleFactor(0.7)
+                Text(team.notice.isEmpty ? team.status : team.notice)
+                    .foregroundStyle(team.notice.isEmpty ? Color.white : .orange)
+                    .lineLimit(1).minimumScaleFactor(0.7)
                 if let members = team.report?.members, !members.isEmpty {
                     Text("本周估算剩余 · 满条 = 周总额的 33.33%")
                         .font(.system(size:10)).foregroundStyle(.secondary)

@@ -226,7 +226,37 @@ final class TeamMode: ObservableObject {
     @Published var status = ""
     private var task: Task<Void,Never>?
     private var deadline: Date?
-    private var level = 0
+    @Published private(set) var notice = ""
+    private var noticeTask: Task<Void,Never>?
+    private var noticeSession: String?
+
+    private func clearNotice() {
+        noticeTask?.cancel()
+        noticeTask = nil
+        notice = ""
+        noticeSession = nil
+    }
+
+    func checkBalance(_ value: Double, scope: String, project: String, member: String, reset: Int) {
+        guard let digest = accountScope(scope + ":" + project, member) else { return }
+        let key = "teamNotice." + digest
+        let session = key + "." + String(reset)
+        let level = value <= 0 ? 3 : value <= 10 ? 2 : value <= 30 ? 1 : 0
+        let saved = defaults.dictionary(forKey:key)
+        let previous = saved?["reset"] as? Int == reset ? (saved?["level"] as? Int ?? 0) : 0
+        // First successful sync establishes a silent baseline, even after relaunch.
+        let initial = noticeSession != session
+        if initial { clearNotice(); noticeSession = session }
+        guard level > previous else { return }
+        defaults.set(["reset":reset,"level":level], forKey:key)
+        guard !initial else { return }
+        notice = level == 3 ? "本周个人份额预计已用完" : "个人周份额预计剩余不超过 " + (level == 2 ? "10%" : "30%")
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds:5_000_000_000)
+            if !Task.isCancelled { self?.notice = "" }
+        }
+    }
 
     @Published var temporary = false
     @Published var active = false
@@ -297,7 +327,7 @@ final class TeamMode: ObservableObject {
 
     func stop() {
         temporary = false
-        task?.cancel(); task = nil; report = nil; status = ""; level = 0; deadline = nil
+        task?.cancel(); task = nil; report = nil; status = ""; clearNotice(); deadline = nil
     }
 
     private func alert(_ message: String) {
@@ -337,7 +367,7 @@ final class TeamMode: ObservableObject {
             while !Task.isCancelled {
                 guard stamp == currentCredentialStamp(), scope == store.snapshot?.scope else { bind(nil); return }
                 if let week = store.snapshot?.secondary, week.durationMinutes == 10080, week.resetsAt > Date() {
-                    if deadline != week.resetsAt { deadline = week.resetsAt; report = nil; level = 0 }
+                    if deadline != week.resetsAt { deadline = week.resetsAt; report = nil; clearNotice() }
                     do {
                         let data = try await client.sync(week, login: login)
                         guard !Task.isCancelled else { return }
@@ -351,9 +381,9 @@ final class TeamMode: ObservableObject {
                         login = nil
                         report = data
                         status = "\(data.name) · 估算剩余 \(weeklyShare(data.remaining)) · \(data.tokens) tokens"
-                        let next = data.remaining <= 0 ? 3 : data.remaining <= 10 ? 2 : data.remaining <= 30 ? 1 : 0
-                        if next > level { alert("团队周份额提醒 · "+status) }
-                        level = next
+                        checkBalance(data.remaining, scope:scope, project:client.project,
+                                     member:data.members?.first(where: { $0.mine })?.label ?? data.name,
+                                     reset:Int(week.resetsAt.timeIntervalSince1970))
                     } catch {
                         guard !Task.isCancelled else { return }
                         if case TeamError.expired = error {
