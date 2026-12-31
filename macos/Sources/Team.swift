@@ -25,28 +25,37 @@ struct TeamVault {
         [kSecClass as String:kSecClassGenericPassword,
          kSecAttrService as String:service,kSecAttrAccount as String:"current"]
     }
-    func read(interactive: Bool = true) throws -> SavedTeam? {
+    // File-based login keychains can prompt even on updates. Limit this
+    // process-local legacy setting to a synchronous Security call.
+    @MainActor static func quiet<T>(_ operation: () throws -> T) throws -> T {
+        var previous: DarwinBoolean = true
+        guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { throw TeamError.storage }
+        defer { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+        return try operation()
+    }
+    @MainActor func read() throws -> SavedTeam? {
         var q = query
         q[kSecReturnData as String] = true
-        if !interactive { q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail }
+        q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         var item: CFTypeRef?
-        let code = SecItemCopyMatching(q as CFDictionary,&item)
+        let code = try Self.quiet { SecItemCopyMatching(q as CFDictionary,&item) }
         if code == errSecItemNotFound { return nil }
         guard code == errSecSuccess, let data = item as? Data else { throw TeamError.storage }
         return try JSONDecoder().decode(SavedTeam.self,from:data)
     }
-    func save(_ value: SavedTeam) throws {
+    @MainActor func save(_ value: SavedTeam) throws {
         let change = [kSecValueData as String:try JSONEncoder().encode(value)]
-        var code = SecItemUpdate(query as CFDictionary,change as CFDictionary)
+        var code = try Self.quiet { SecItemUpdate(query as CFDictionary,change as CFDictionary) }
         if code == errSecItemNotFound {
             var add = query
             add[kSecValueData as String] = change[kSecValueData as String]
-            code = SecItemAdd(add as CFDictionary,nil)
+            code = try Self.quiet { SecItemAdd(add as CFDictionary,nil) }
         }
         guard code == errSecSuccess else { throw TeamError.storage }
     }
-    func forget() throws {
-        let code = SecItemDelete(query as CFDictionary)
+    @MainActor func forget() throws {
+        let code = try Self.quiet { SecItemDelete(query as CFDictionary) }
         guard code == errSecSuccess || code == errSecItemNotFound else { throw TeamError.storage }
     }
 }
@@ -147,6 +156,13 @@ struct LocalUsage {
     }
 }
 
+// Never encoded. Discarded on sign-out or GPT identity change.
+struct LiveSession {
+    let saved: SavedTeam
+    let access: String
+    let expiry: Date
+}
+
 private actor TeamClient {
     let project: String
     let key: String
@@ -158,17 +174,19 @@ private actor TeamClient {
     let stamp = currentCredentialStamp()
     let account: String?
     nonisolated let temporary: Bool
-    init(_ project: String, _ key: String, _ refresh: String, _ account: String?, temporary: Bool = false) {
+    init(_ project: String, _ key: String, _ refresh: String, _ account: String?, temporary: Bool = false, access: String = "", expiry: Date = .distantPast) {
+        self.access = access; self.expiry = expiry
         self.temporary = temporary
         self.project = project; self.key = key; self.refresh = refresh; self.account = account
     }
     func persist() async throws {
         if temporary { return }
         let value = SavedTeam(project:project,key:key,refresh:refresh,account:account)
+        let live = LiveSession(saved:value, access:access, expiry:expiry)
         try await MainActor.run {
             try Task.checkCancellation()
             guard let scope = value.account, TeamMode.shared.bound == scope else { throw CancellationError() }
-            try TeamVault(scope:scope).save(value)
+            TeamMode.shared.remember(live, scope:scope)
         }
     }
     deinit { session.invalidateAndCancel() }
@@ -266,9 +284,30 @@ final class TeamMode: ObservableObject {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
+    private var live: LiveSession?
+    @Published private(set) var memoryOnly = false
+
+    var hasLiveSession: Bool { live != nil }
+
+    func remember(_ session: LiveSession, scope: String, save: ((SavedTeam) throws -> Void)? = nil) {
+        guard bound == scope, session.saved.account == scope else { return }
+        live = session
+        guard !memoryOnly else { return }
+        do {
+            if let save { try save(session.saved) }
+            else { try TeamVault(scope:scope).save(session.saved) }
+        }
+        catch {
+            memoryOnly = true
+            defaults.set(false, forKey:"teamActive." + scope)
+            defaults.set(false, forKey:"teamRemembered." + scope)
+        }
+    }
+
     func bind(_ scope: String?) {
         guard bound != scope else { return }
         stop()
+        live = nil; memoryOnly = false
         revision += 1
         bound = scope
         remembered = scope.map { defaults.bool(forKey:"teamRemembered." + $0) } ?? false
@@ -284,8 +323,9 @@ final class TeamMode: ObservableObject {
     func logout() {
         guard let bound else { return }
         personal()
+        live = nil; memoryOnly = false
         do { try TeamVault(scope:bound).forget() }
-        catch { alert("未能清除钥匙串中的团队登录，请重试"); return }
+        catch { status = "已退出，钥匙串中的旧记录未清除" }
         remembered = false
         defaults.set(false,forKey:"teamRemembered." + bound)
     }
@@ -297,13 +337,19 @@ final class TeamMode: ObservableObject {
         bind(snapshot.scope)
         guard active, task == nil else { return }
         guard let week = snapshot.secondary, week.durationMinutes == 10080, week.resetsAt > Date() else { return }
-        resume(store, interactive:false)
+        resume(store)
     }
 
-    private func resume(_ store: QuotaStore, interactive: Bool = true) {
+    private func resume(_ store: QuotaStore) {
         do {
             guard let bound else { return }
-            guard let saved = try TeamVault(scope:bound).read(interactive:interactive) else { personal(); remembered = false; defaults.set(false,forKey:"teamRemembered." + bound); return }
+            if let live, live.saved.account == bound, store.snapshot?.scope == bound {
+                let saved = live.saved
+                start(store, client:TeamClient(saved.project,saved.key,saved.refresh,bound,
+                    access:live.access,expiry:live.expiry), credentials:nil)
+                return
+            }
+            guard let saved = try TeamVault(scope:bound).read() else { personal(); remembered = false; defaults.set(false,forKey:"teamRemembered." + bound); return }
             guard saved.account == bound, bound == store.snapshot?.scope else {
                 personal()
                 alert("Codex 账号已变化，请退出团队账号再登录")
@@ -313,7 +359,6 @@ final class TeamMode: ObservableObject {
         } catch {
             personal()
             status = "钥匙串不可用 · 可选择临时登录"
-            if interactive { alert("展开额度岛并点击模式按钮，选择「临时登录团队」即可不使用钥匙串。") }
         }
     }
 
@@ -344,7 +389,7 @@ final class TeamMode: ObservableObject {
         guard let bound, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
         else { alert("尚未确认 GPT 账号，团队同步已暂停"); return }
         let epoch = revision
-        if remembered && !temporaryLogin { resume(store, interactive:false); return }
+        if remembered && !temporaryLogin { resume(store); return }
         guard project.range(of:"^[a-z0-9]{20}\\z", options:.regularExpression) != nil,
               key.range(of:"^sb_publishable_[A-Za-z0-9_-]+\\z", options:.regularExpression) != nil,
               !email.isEmpty, !password.isEmpty
@@ -373,7 +418,8 @@ final class TeamMode: ObservableObject {
                         guard !Task.isCancelled else { return }
                         guard bound == scope, store.snapshot?.scope == scope,
                               stamp == currentCredentialStamp() else { bind(nil); return }
-                        if !temporary && (!remembered || !defaults.bool(forKey:"teamActive." + scope)) {
+                        if memoryOnly { remembered = true }
+                        else if !temporary && (!remembered || !defaults.bool(forKey:"teamActive." + scope)) {
                             remembered = true
                             defaults.set(true,forKey:"teamRemembered." + scope)
                             defaults.set(true,forKey:"teamActive." + scope)
@@ -389,9 +435,6 @@ final class TeamMode: ObservableObject {
                         if case TeamError.expired = error {
                             if temporary { personal() } else { logout() }
                             alert("登录已失效或密码错误，请重新登录"); return
-                        }
-                        if case TeamError.storage = error {
-                            personal(); alert("无法保存登录。可切到团队并勾选临时登录"); return
                         }
                         if login != nil { personal(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
                         report = nil; status = "同步失败 · 自动重试或退出后重新登录"

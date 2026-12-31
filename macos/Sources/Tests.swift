@@ -131,7 +131,31 @@ enum IslandTests {
         mode.bind(a)
         precondition(!mode.active && mode.remembered)
         print("PASS: account A / unknown / B / A, separate mode preferences")
+        let mock = LiveSession(saved:SavedTeam(project:"test",key:"test",refresh:"synthetic",account:a),
+                               access:"synthetic",expiry:.distantFuture)
+        var writes = 0
+        for _ in 0..<2 {
+            mode.remember(mock,scope:a) { _ in writes += 1; throw TeamError.storage }
+        }
+        mode.personal()
+        precondition(writes == 1 && mode.hasLiveSession && mode.memoryOnly)
+        precondition(!prefs.bool(forKey:"teamRemembered." + a))
+        mode.bind(b)
+        mode.remember(mock,scope:a) { _ in preconditionFailure() }
+        precondition(!mode.hasLiveSession && !mode.memoryOnly)
+        print("PASS: rejected writes stay in memory, account change clears session")
         if ProcessInfo.processInfo.environment["QUOTA_TEST_VAULT"] == "1" {
+            var before: DarwinBoolean = true
+            precondition(SecKeychainGetUserInteractionAllowed(&before) == errSecSuccess)
+            do {
+                try TeamVault.quiet {
+                    var enabled: DarwinBoolean = true
+                    precondition(SecKeychainGetUserInteractionAllowed(&enabled) == errSecSuccess && !enabled.boolValue)
+                    throw TeamError.storage
+                }
+            } catch {}
+            var after: DarwinBoolean = false
+            precondition(SecKeychainGetUserInteractionAllowed(&after) == errSecSuccess && before.boolValue == after.boolValue)
             let vault = TeamVault(service:"Quota.Test."+UUID().uuidString)
             for value in ["first","second"] {
                 try! vault.save(SavedTeam(project:"test",key:"test",refresh:value,account:nil))

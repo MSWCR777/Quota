@@ -795,6 +795,7 @@ struct ModePage: View {
                     }
                 } else { Spacer() }
             } else {
+                if !team.status.isEmpty { Text(team.status).foregroundStyle(.orange) }
                 Text("同步本机 Token 数、周用量和重置时间。成员可互看邮箱和汇总用量。").foregroundStyle(.secondary)
                 if custom || Self.preset == nil {
                     TextField("Supabase 项目 ID", text:$project)
@@ -819,6 +820,7 @@ struct ModePage: View {
             HStack {
                 Toggle("动效", isOn:$motion).toggleStyle(.switch)
                 Spacer()
+                if team.memoryOnly { Text("仅本次有效 · 未写入钥匙串").font(.system(size:10)).foregroundStyle(.orange) }
                 if team.temporary { Button("结束临时登录") { team.personal() } }
                 else if team.remembered { Button("退出团队账号") { team.logout() } }
             }
@@ -1035,6 +1037,7 @@ struct ExpandedIslandView: View {
     }
 
     private var footerText: String {
+        if !team.active && !team.status.isEmpty { return team.status }
         guard let snapshot = store.snapshot else { return "等待 Codex 数据服务" }
         var parts = ["实时连接"]
         if let credits = snapshot.resetCredits { parts.append("重置券 \(credits)") }
