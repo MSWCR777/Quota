@@ -47,3 +47,5 @@ update quota_private.members set enabled=false where slot=2;
 ### 预配置版本
 
 带有匹配的 QuotaTeam.json 的专用安装包只需输入邮箱和团队密码。Windows 将文件放在 Quota.exe 旁，macOS 在签名前放入应用的 Contents/Resources 中。程序会核对预置配置摘要以防止误连其他项目。高级设置可以连接其他团队，通用构建保留手动输入。请勿将成员邮箱或密码写入配置文件。
+
+macOS 钥匙串无法解锁时，右键额度岛选择「临时登录团队（不用钥匙串）」。本次登录只在内存中保留，切换模式、切换 GPT 账号或退出后需重新登录。

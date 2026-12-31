@@ -550,7 +550,9 @@ struct IslandRootView: View {
             if team.active, team.report?.members != nil {
                 Button("查看三人用量") { team.showMembers() }
             }
-            if team.remembered { Button("退出团队账号") { team.logout() } }
+            if !team.active { Button("临时登录团队（不用钥匙串）") { team.toggle(store, temporaryLogin:true) } }
+            if team.temporary { Button("结束临时登录") { team.personal() } }
+            else if team.remembered { Button("退出团队账号") { team.logout() } }
             Divider()
             Button(motion ? "关闭动态效果" : "开启动效") { motion.toggle() }
         }

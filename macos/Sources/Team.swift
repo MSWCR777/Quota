@@ -25,9 +25,10 @@ struct TeamVault {
         [kSecClass as String:kSecClassGenericPassword,
          kSecAttrService as String:service,kSecAttrAccount as String:"current"]
     }
-    func read() throws -> SavedTeam? {
+    func read(interactive: Bool = true) throws -> SavedTeam? {
         var q = query
         q[kSecReturnData as String] = true
+        if !interactive { q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail }
         var item: CFTypeRef?
         let code = SecItemCopyMatching(q as CFDictionary,&item)
         if code == errSecItemNotFound { return nil }
@@ -156,10 +157,13 @@ private actor TeamClient {
     let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     let stamp = currentCredentialStamp()
     let account: String?
-    init(_ project: String, _ key: String, _ refresh: String, _ account: String?) {
+    nonisolated let temporary: Bool
+    init(_ project: String, _ key: String, _ refresh: String, _ account: String?, temporary: Bool = false) {
+        self.temporary = temporary
         self.project = project; self.key = key; self.refresh = refresh; self.account = account
     }
     func persist() async throws {
+        if temporary { return }
         let value = SavedTeam(project:project,key:key,refresh:refresh,account:account)
         try await MainActor.run {
             try Task.checkCancellation()
@@ -224,6 +228,7 @@ final class TeamMode: ObservableObject {
     private var deadline: Date?
     private var level = 0
 
+    @Published var temporary = false
     @Published var active = false
     @Published var remembered = false
     private(set) var bound: String?
@@ -298,12 +303,13 @@ final class TeamMode: ObservableObject {
         bind(snapshot.scope)
         guard active, task == nil else { return }
         guard let week = snapshot.secondary, week.durationMinutes == 10080, week.resetsAt > Date() else { return }
-        resume(store)
+        resume(store, interactive:false)
     }
 
-    private func resume(_ store: QuotaStore) {
+    private func resume(_ store: QuotaStore, interactive: Bool = true) {
         do {
-            guard let bound, let saved = try TeamVault(scope:bound).read() else { logout(); return }
+            guard let bound else { return }
+            guard let saved = try TeamVault(scope:bound).read(interactive:interactive) else { personal(); remembered = false; defaults.set(false,forKey:"teamRemembered." + bound); return }
             guard saved.account == bound, bound == store.snapshot?.scope else {
                 personal()
                 alert("Codex 账号已变化，请退出团队账号再登录")
@@ -312,7 +318,8 @@ final class TeamMode: ObservableObject {
             start(store,client:TeamClient(saved.project,saved.key,saved.refresh,saved.account),credentials:nil)
         } catch {
             personal()
-            alert("无法读取钥匙串，请允许访问或退出团队账号重新登录")
+            status = "钥匙串不可用 · 可选择临时登录"
+            if interactive { alert("右键额度岛，选择「临时登录团队」即可不使用钥匙串。") }
         }
     }
 
@@ -326,6 +333,7 @@ final class TeamMode: ObservableObject {
 
     func stop() {
         if panel != nil { NSApp.abortModal() }
+        temporary = false
         task?.cancel(); task = nil; report = nil; status = ""; level = 0; deadline = nil
     }
 
@@ -336,14 +344,14 @@ final class TeamMode: ObservableObject {
         box.runModal()
     }
 
-    func toggle(_ store: QuotaStore) {
+    func toggle(_ store: QuotaStore, temporaryLogin: Bool = false) {
         if task != nil { return }
         guard let first = store.snapshot?.secondary, first.durationMinutes == 10080, first.resetsAt > Date()
         else { alert("请先连接 Codex 并等待周额度返回"); return }
         guard let bound, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
         else { alert("尚未确认 GPT 账号，团队同步已暂停"); return }
         let epoch = revision
-        if remembered { resume(store); return }
+        if remembered && !temporaryLogin { resume(store); return }
         var saved = TeamPreset.load()
         let fields: [NSTextField] = [NSTextField(), NSTextField(), NSTextField(), NSSecureTextField()]
         for (field,title) in zip(fields,["Supabase 项目 ID（20 位）","sb_publishable_…","团队邮箱","团队密码（请勿使用 GPT 密码）"]) {
@@ -355,7 +363,8 @@ final class TeamMode: ObservableObject {
             let box = NSAlert()
             box.messageText = saved == nil ? "团队登录 · 自定义项目" : "Quota-Team · 团队登录"
             box.informativeText = (saved.map { $0.project + "\n" } ?? "") +
-                "登录后同步本机 Token 数、周用量和重置时间。团队成员可查看彼此邮箱和汇总用量。钥匙串将记住登录。"
+                "登录后同步本机 Token 数、周用量和重置时间。团队成员可查看彼此邮箱和汇总用量。" +
+                (temporaryLogin ? "本次不使用钥匙串，切换模式或退出后需重新登录。" : "钥匙串将记住登录。")
             let visible = saved == nil ? fields : Array(fields.suffix(2))
             let stack = NSStackView(views: visible)
             stack.orientation = .vertical
@@ -384,12 +393,14 @@ final class TeamMode: ObservableObject {
         else { alert("请检查团队登录信息"); return }
         guard revision == epoch, bound == store.snapshot?.scope, store.snapshot?.authStamp == currentCredentialStamp()
         else { alert("账号已变化，请重新登录"); return }
-        start(store,client:TeamClient(project,key,"",bound),
+        if temporaryLogin { personal() }
+        start(store,client:TeamClient(project,key,"",bound,temporary:temporaryLogin),
               credentials:["email":fields[2].stringValue,"password":fields[3].stringValue])
     }
 
     private func start(_ store: QuotaStore, client: TeamClient, credentials: [String:String]?) {
         guard let scope = bound, scope == store.snapshot?.scope else { return }
+        temporary = client.temporary
         active = true
         var login = credentials
         status = "正在登录…"
@@ -404,7 +415,7 @@ final class TeamMode: ObservableObject {
                         guard !Task.isCancelled else { return }
                         guard bound == scope, store.snapshot?.scope == scope,
                               stamp == currentCredentialStamp() else { bind(nil); return }
-                        if !remembered || !defaults.bool(forKey:"teamActive." + scope) {
+                        if !temporary && (!remembered || !defaults.bool(forKey:"teamActive." + scope)) {
                             remembered = true
                             defaults.set(true,forKey:"teamRemembered." + scope)
                             defaults.set(true,forKey:"teamActive." + scope)
@@ -418,10 +429,11 @@ final class TeamMode: ObservableObject {
                     } catch {
                         guard !Task.isCancelled else { return }
                         if case TeamError.expired = error {
-                            logout(); alert("登录已失效或密码错误，请重新登录"); return
+                            if temporary { personal() } else { logout() }
+                            alert("登录已失效或密码错误，请重新登录"); return
                         }
                         if case TeamError.storage = error {
-                            personal(); alert("无法保存钥匙串登录，请允许访问后重试"); return
+                            personal(); alert("无法保存登录。可右键选择「临时登录团队」"); return
                         }
                         if login != nil { personal(); alert("登录失败，请检查团队配置、成员权限、网络及周重置时间"); return }
                         report = nil; status = "同步失败 · 自动重试或退出后重新登录"
