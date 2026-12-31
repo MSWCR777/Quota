@@ -6,6 +6,37 @@ from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from main import QApplication, Island, host_running
 
+def pixel_walk(widget):
+    """Inject a one-device-pixel path and measure HWND position, not handler speed."""
+    import ctypes
+    from ctypes import wintypes
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    hwnd = wintypes.HWND(int(widget.winId()))
+    rect = wintypes.RECT()
+    def left():
+        assert ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        return rect.left
+    ratio = widget.devicePixelRatioF()
+    origin = left()
+    start = QPoint(70, 20)
+    cursor = QPointF(widget.mapToGlobal(start))
+    QTest.mousePress(widget, Qt.LeftButton, pos=start)
+    positions = []
+    widget.paints = 0
+    for dx in list(range(1, 101)) + list(range(99, -1, -1)):
+        point = cursor + QPointF(dx / ratio, 0)
+        event = QMouseEvent(QEvent.MouseMove, widget.mapFromGlobal(point), point,
+                            Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(widget, event)
+        app.processEvents()
+        positions.append(left() - origin)
+    QTest.mouseRelease(widget, Qt.LeftButton, pos=start)
+    steps = [abs(b-a) for a,b in zip(positions[8:], positions[9:])]
+    print("PIXELS", ratio, widget.expanded, "stalls", steps.count(0),
+          "max_step", max(steps), "end", positions[-1], "paints", widget.paints, flush=True)
+
+
 class Meter(Island):
     paints = 0
 
@@ -49,6 +80,7 @@ for expanded in (False,True):
         QTest.mouseClick(widget, Qt.LeftButton, pos=QPoint(315,25))
     widget.move(area.center()-widget.rect().center())
     app.processEvents()
+    pixel_walk(widget)
     samples=[]
     for _ in range(120):
         start=time.perf_counter()
