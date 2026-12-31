@@ -3,7 +3,7 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtWidgets import QApplication
 from unittest.mock import patch
-from main import Island, is_host_process
+from main import Island, ModeSwitch, is_host_process
 
 app=QApplication([])
 app.setApplicationName('Quota-test')
@@ -43,7 +43,13 @@ def inspect_login(dialog):
     return 0
 with patch('main.preset',return_value=('a'*20,'sb_publishable_test')):
     island.modes()
-    next(b for b in island.page.findChildren(QPushButton) if b.text() == '团队模式').click()
+    assert not island.page.findChild(ModeSwitch).isChecked()
+    island.page.findChild(ModeSwitch).click()
+    assert island.page.findChild(ModeSwitch).isChecked()
+    app.processEvents()
+    island.page.findChild(ModeSwitch).click()
+    assert not island.page.findChild(ModeSwitch).isChecked()
+    island.page.findChild(ModeSwitch).click()
     inspect_login(island.page)
     password = island.page.findChildren(QLineEdit)[-1]
     password.setText('synthetic')

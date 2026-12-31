@@ -11,11 +11,11 @@ from functools import lru_cache
 import time
 import ctypes
 import psutil
-from PySide6.QtCore import Qt, QSettings, QTimer, QRectF, QPoint, QPointF, QStandardPaths
+from PySide6.QtCore import Qt, QVariantAnimation, QSettings, QTimer, QRectF, QPoint, QPointF, QStandardPaths
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
-    QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup, QProgressBar)
+    QLineEdit, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QButtonGroup, QProgressBar, QCheckBox)
 from team import Team, preset, weekly_share, display_window
 import team_store
 from core import read_scoped_snapshot, Session, PendingKeys, credential_stamp, discover_codex, parse_snapshot
@@ -286,6 +286,36 @@ class PixelDrag:
         return True
 
 
+class ModeSwitch(QCheckBox):
+    def __init__(self, active):
+        super().__init__()
+        self.setAccessibleName('团队模式')
+        self.setToolTip('关闭为个人模式，开启为团队模式')
+        self.setFixedSize(42, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setChecked(active)
+        self.slide = QVariantAnimation(self)
+        self.slide.setDuration(140)
+        self.slide.setStartValue(float(not active))
+        self.slide.setEndValue(float(active))
+        self.slide.valueChanged.connect(lambda _: self.update())
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QColor('#baffed') if self.hasFocus() else Qt.NoPen)
+        painter.setBrush(QColor('#168564' if self.isChecked() else '#535f5b'))
+        painter.drawRoundedRect(QRectF(1,1,40,22),11,11)
+        progress = self.slide.currentValue() if self.slide.state() == QVariantAnimation.State.Running else float(self.isChecked())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor('white'))
+        painter.drawEllipse(QPointF(12+18*progress,12),9,9)
+        painter.end()
+
+
 class Island(QWidget):
     def __init__(self, demo=False):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
@@ -437,17 +467,29 @@ class Island(QWidget):
         form.setSpacing(5)
         row = QHBoxLayout()
         form.addLayout(row)
-        def action(title, callback, checked):
-            button = QPushButton(title)
-            button.setCheckable(True)
-            button.setChecked(checked)
-            if title != "动效": button.setEnabled(not checked)
-            button.clicked.connect(lambda: callback())
-            row.addWidget(button)
         active = bool(self.team or self.restore_pending or login)
-        action('个人模式', self.select_personal, not active)
-        action('团队模式', self.team_menu, active)
-        action('动效', self.motion_action.toggle, self.motion)
+        row.addWidget(QLabel('个人'))
+        switch = ModeSwitch(active)
+        def change_mode(enabled):
+            if enabled:
+                self.team_menu()
+            else:
+                self.select_personal()
+            if self.page is page:
+                switch.setChecked(active)
+            elif self.page is not None:
+                replacement = self.page.findChild(ModeSwitch)
+                if replacement and replacement.isChecked() == enabled:
+                    replacement.slide.start()
+        switch.clicked.connect(change_mode)
+        row.addWidget(switch)
+        row.addWidget(QLabel('团队'))
+        row.addStretch()
+        motion = QPushButton('动效')
+        motion.setCheckable(True)
+        motion.setChecked(self.motion)
+        motion.clicked.connect(lambda: self.motion_action.toggle())
+        row.addWidget(motion)
         if login:
             self.login_form(form, page)
         elif self.team or self.restore_pending:

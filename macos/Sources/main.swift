@@ -778,15 +778,20 @@ struct ModePage: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Button("个人模式") {
-                    password = ""; joining = false; temporary = false; team.personal()
-                }.tint(team.active || joining ? .gray : .green)
-                Button("团队模式") {
-                    if !team.active {
-                        if team.remembered { team.toggle(store) }
-                        else { joining = true }
+                Text("个人").foregroundStyle(team.active || joining ? .secondary : .primary)
+                Toggle("团队模式", isOn: Binding(
+                    get: { team.active || joining },
+                    set: { enabled in
+                        if enabled {
+                            if team.remembered { team.toggle(store) }
+                            else { joining = true }
+                        } else {
+                            password = ""; joining = false; temporary = false
+                            team.personal()
+                        }
                     }
-                }.tint(team.active || joining ? .green : .gray)
+                )).labelsHidden().toggleStyle(.switch).tint(.mint).controlSize(.regular)
+                Text("团队").foregroundStyle(team.active || joining ? .primary : .secondary)
                 Spacer()
                 Toggle("动效", isOn: $motion).toggleStyle(.switch)
             }
